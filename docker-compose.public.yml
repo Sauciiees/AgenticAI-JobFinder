@@ -1,0 +1,30 @@
+# Public auto-apply: turns this computer into the public site's sign-in and auto-apply server.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
+#
+# The public web app (Cloudflare Worker) keeps running everything else on Render. While this is
+# up, it sends job-board sign-in, auto-apply and the browser view here through a Cloudflare
+# quick tunnel; when it's down, the site falls back to the dry run. See docs/DEPLOY.md, part 4.
+#
+# Put the public settings in .env.public (copy .env.public.example). This computer then shares
+# the public site's database, so the same accounts, chats and CVs work here.
+services:
+  backend:
+    env_file:
+      - .env
+      - .env.public
+    environment:
+      - APP_ENV=production
+      - COOKIE_SECURE=true
+      # The checkpoint setting above is for SQLite; with DATABASE_URL on Postgres they live there.
+      - TUNNEL_METRICS_URL=http://tunnel:2000
+    depends_on:
+      - tunnel
+
+  # Cloudflare quick tunnel: a temporary https address for this computer, no account or domain
+  # needed. It changes on every start; the backend sends the new one to the Worker by itself.
+  tunnel:
+    image: cloudflare/cloudflared:2026.11.2
+    container_name: jobfinder_tunnel
+    command: tunnel --no-autoupdate --metrics 0.0.0.0:2000 --url http://backend:8000
+    restart: unless-stopped

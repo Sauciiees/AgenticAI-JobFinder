@@ -562,6 +562,8 @@ input[type="checkbox"]:checked::after { transform: rotate(-45deg) scale(1); }
 .board-state.ok { color: var(--positive-ink); }
 .board-state .ms { font-size: 16px; }
 .board-row .hint:empty { display: none; }
+.board-actions { display: flex; gap: 8px; flex-shrink: 0; }
+.board-actions [hidden] { display: none; }
 .signin-gate { display: grid; gap: 14px; padding: 18px; border-radius: var(--r-card); background: var(--info-bg); color: var(--info-ink); }
 .signin-gate-head { display: flex; gap: 12px; align-items: flex-start; }
 .signin-gate-head .ms { font-size: 22px; margin-top: 1px; }
@@ -717,3 +719,14 @@ input[type="checkbox"]:checked::after { transform: rotate(-45deg) scale(1); }
 }
 @keyframes waking-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .waking-spinner { animation: none; } }
+
+/* Browser view (viewer.html): the user's own virtual browser screen */
+.viewer-page { margin: 0; min-height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; background: var(--ground); color: var(--text); }
+.viewer-bar { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--rail); border-bottom: 1px solid var(--border); }
+.viewer-bar > .ms { font-size: 24px; color: var(--accent); }
+.viewer-title { flex: 1; min-width: 0; }
+.viewer-title h1 { font-size: 16px; font-weight: 500; margin: 0; }
+.viewer-title p { font-size: 13px; color: var(--muted); margin: 2px 0 0; }
+.viewer-bar [hidden] { display: none; }
+.viewer-screen { min-height: 0; overflow: hidden; background: #202124; }
+.viewer-foot { margin: 0; padding: 8px 16px; font-size: 12px; color: var(--faint); text-align: center; }

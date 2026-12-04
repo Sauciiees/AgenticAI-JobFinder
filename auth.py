@@ -109,26 +109,35 @@ def _check_csrf(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Missing or invalid CSRF token. Reload the page and try again.")
 
 
+def user_from_token(token: str | None, db: Session) -> models.User | None:
+    """The signed-in user a session token belongs to, or None when it's missing, invalid or signed out."""
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        user_id_str = payload.get("sub")
+        if not isinstance(user_id_str, str):
+            return None
+        token_user_id = int(user_id_str)
+        token_key = payload.get("k")
+    except (InvalidTokenError, ValueError):
+        return None
+    user = db.get(models.User, token_user_id)
+    # The key check rejects tokens of deleted accounts whose id was reused, and signed-out tokens.
+    if user is None or not user.token_key or not isinstance(token_key, str) \
+            or not hmac.compare_digest(token_key, user.token_key):
+        return None
+    return user
+
+
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> models.User:
     """Decodes the JWT, verifies it, and returns the signed-in database User."""
     token, from_cookie = _token_from_request(request)
     if not token:
         raise _credentials_exception()
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id_str = payload.get("sub")
-        if not isinstance(user_id_str, str):
-            raise _credentials_exception()
-        token_user_id = int(user_id_str)
-        token_key = payload.get("k")
-    except (InvalidTokenError, ValueError):
-        raise _credentials_exception() from None
-
     if from_cookie and request.method not in SAFE_METHODS:
         _check_csrf(request)
-
-    user = db.get(models.User, token_user_id)
-    # The key check rejects tokens of deleted accounts whose id was reused, and signed-out tokens.
-    if user is None or not user.token_key or not isinstance(token_key, str)             or not hmac.compare_digest(token_key, user.token_key):
+    user = user_from_token(token, db)
+    if user is None:
         raise _credentials_exception()
     return user

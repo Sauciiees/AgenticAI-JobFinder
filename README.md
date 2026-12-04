@@ -69,22 +69,27 @@ The **local full build is the complete product**. The public demo is the same co
 browser automation switched off (`ENABLE_BROWSER_AUTOMATION`), so anyone can try it safely
 without handing over job-board logins.
 
-| Feature | Local full build | Public demo |
-|---|---|---|
-| Search LinkedIn, JobsDB, JobBKK, JobTopGun | ✅ | ✅ |
-| Match scores, cover letters, resume bullets from your CV | ✅ | ✅ |
-| Career-advice chat over your CV | ✅ | ✅ |
-| Job-board sign-in (Profile) | ✅ Sign in once per board in a real browser window | 🔒 Shown but locked |
-| Auto-apply | ✅ **Real**: Playwright + Gemini vision fill and submit the form | Dry run: plans the steps and answers, submits nothing |
-| Daily quotas | Off | 10 agent runs per user, 60 overall |
-| Where your data lives | Your machine only (SQLite or local Postgres) | Neon Postgres, guests deleted after 24 h |
+| Feature | Local full build | Public demo | Public demo + your computer online |
+|---|---|---|---|
+| Search LinkedIn, JobsDB, JobBKK, JobTopGun | ✅ | ✅ | ✅ |
+| Match scores, cover letters, resume bullets from your CV | ✅ | ✅ | ✅ |
+| Career-advice chat over your CV | ✅ | ✅ | ✅ |
+| Job-board sign-in (Profile) | ✅ Sign in once per board in a real browser window | 🔒 Shown but locked | ✅ Accounts sign in in a private browser view; 🔒 guests |
+| Auto-apply | ✅ **Real**: Playwright + Gemini vision fill and submit the form | Dry run: plans the steps and answers, submits nothing | ✅ **Real** for accounts (up to 5 jobs a run); dry run for guests |
+| Daily quotas | Off | 10 agent runs per user, 60 overall | Same as the demo |
+| Where your data lives | Your machine only (SQLite or local Postgres) | Neon Postgres, guests deleted after 24 h | Neon; job-board sessions on your computer |
 
 - **Local full build** (`python scripts/dev.py --automation`, or `backend.dockerfile` +
-  `docker compose` with a noVNC browser view): job-board sign-in in a visible browser and real
-  auto-apply. Job-board sessions are kept per user under `browser_profile/` and never leave the
-  machine.
+  `docker compose`, where each user's browser windows show in a private browser view in the app):
+  job-board sign-in in a visible browser and real auto-apply. Job-board sessions are kept per user
+  under `browser_profile/` and never leave the machine.
 - **Public demo** (`api.dockerfile`): no browser. All four boards' search pages and job pages
   are scraped over plain HTTP; auto-apply runs as a dry run; the sign-in endpoints return 404.
+- **Public demo + your computer** (`docker-compose.public.yml`): your computer runs the full
+  build behind a Cloudflare quick tunnel and shares the public database. While it's on, the
+  site's Worker sends sign-in, auto-apply and the browser view to it, so visitors with an account
+  get the real thing; when it's off, the site falls back to the dry run. See
+  [DEPLOY.md part 4](docs/DEPLOY.md#4-optional-real-auto-apply-on-the-public-site-runs-on-your-computer).
 
 ## Run it locally
 
@@ -108,7 +113,7 @@ python scripts/dev.py --automation
 Or the same full build in Docker:
 
 ```bash
-docker compose up --build         # http://localhost:8000, browser view at http://localhost:6080
+docker compose up --build         # http://localhost:8000 (the browser view opens from the app)
 ```
 
 See [docs/TESTING.md](docs/TESTING.md) for a walkthrough and [docs/DEPLOY.md](docs/DEPLOY.md) to

@@ -134,3 +134,14 @@ class UsageCounter(Base):
     window_start: Mapped[int] = mapped_column(Integer, primary_key=True)  # Unix seconds
     count: Mapped[int] = mapped_column(Integer, default=0)
     expires_at: Mapped[int] = mapped_column(Integer, index=True)  # Unix seconds; cleanup deletes after this
+
+
+class AppSetting(Base):
+    """Small shared settings, e.g. the public auto-apply computer's current tunnel address
+    ("automation_origin"), written by that computer and read by the API on Render."""
+
+    __tablename__ = "app_settings"
+
+    key: Mapped[str] = mapped_column(String, primary_key=True)
+    value: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -18,3 +18,4 @@ class State(TypedDict):
   time_filter: str  # Time filter (Google-style codes): "qdr:d" (24h), "qdr:w" (1 week), "qdr:m" (1 month)
   selected_jobs: list[dict[str, Any]]  # Jobs the user selected from the card UI
   application_results: list[dict[str, Any]]  # Results from auto-apply agent (per job: success, status, log)
+  real_apply: bool  # set on resume: real browser auto-apply (True) or the dry run (False)

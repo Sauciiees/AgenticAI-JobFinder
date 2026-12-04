@@ -45,8 +45,10 @@ docker compose up --build
 ```
 
 Open http://localhost:8000 and sign in (quotas are off in this build). Profile → **Job board
-sign-in** opens the board in the browser view at http://localhost:6080: sign in there once.
-Approving an application then runs the real auto-apply agent, which you can watch in that view.
+sign-in** opens the board in a new **browser view** tab: sign in there once, then choose
+*I've signed in* (LinkedIn closes by itself). Each account gets its own private screen.
+Approving an application then runs the real auto-apply agent; *Watch the browser* opens the same
+view.
 This is the run to record for the demo video.
 
 ## 4. After deploying

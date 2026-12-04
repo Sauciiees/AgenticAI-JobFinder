@@ -236,6 +236,7 @@ def auto_apply_to_job(
     on_status_update=None,
     on_captcha_detected=None,
     profile_dir: str = PROFILE_DIR,
+    screen=None,
 ) -> dict:
     """
     Main entry point: Autonomously applies to a single job using vision-driven browser automation.
@@ -274,15 +275,19 @@ def auto_apply_to_job(
     try:
         with sync_playwright() as p:
             # Launch browser with persistent profile (keeps login sessions)
+            from tools import screens
+
             browser = p.chromium.launch_persistent_context(
                 user_data_dir=profile_dir,
-                headless=False,  # Visible so user can solve CAPTCHAs
-                viewport={"width": 1280, "height": 900},
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                args=[
-                    "--disable-blink-features=AutomationControlled",
-                    "--no-sandbox",
-                ],
+                **screens.launch_args(dict(
+                    headless=False,  # Visible so user can solve CAPTCHAs
+                    viewport={"width": 1280, "height": 900},
+                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                    ],
+                ), screen),
             )
             
             page = browser.new_page()
@@ -454,14 +459,20 @@ def auto_apply_to_jobs(
     Returns:
         List of result dicts, one per job.
     """
-    from tools import job_boards
+    from tools import job_boards, screens
 
     lock = job_boards.profile_lock(user_key)
-    with lock:  # never share the profile with an open sign-in window
-        return _apply_each(jobs, user_profile, cv_filepath, on_job_status_update, user_key)
+    if not lock.acquire(timeout=5):  # never share the profile with an open sign-in window
+        raise RuntimeError("A browser window for your account is already open. Finish there first.")
+    try:
+        # In Docker, the whole run happens on the user's private screen (tools/screens.py).
+        with screens.session(user_key, "Applying to jobs") as screen:
+            return _apply_each(jobs, user_profile, cv_filepath, on_job_status_update, user_key, screen)
+    finally:
+        lock.release()
 
 
-def _apply_each(jobs, user_profile, cv_filepath, on_job_status_update, user_key):
+def _apply_each(jobs, user_profile, cv_filepath, on_job_status_update, user_key, screen=None):
     from tools import job_boards
 
     results = []
@@ -513,6 +524,7 @@ def _apply_each(jobs, user_profile, cv_filepath, on_job_status_update, user_key)
             cv_filepath=cv_filepath,
             on_status_update=status_callback,
             profile_dir=job_boards.profile_dir(user_key),
+            screen=screen,
         )
         result["job"] = job
         results.append(result)

@@ -5,9 +5,8 @@ services:
       dockerfile: backend.dockerfile
     container_name: jobfinder_backend
     ports:
-      # Bound to this computer only: the browser view can control your signed-in job-board sessions.
-      - "127.0.0.1:8000:8000"   # web app and API: http://localhost:8000
-      - "127.0.0.1:6080:6080"   # live browser view (sign-in, auto-apply, CAPTCHAs)
+      # Bound to this computer only: http://localhost:8000 (web app, API and browser view)
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
@@ -20,9 +19,9 @@ services:
     environment:
       - CHECKPOINT_DB=/app/data/checkpoints.sqlite
       - ENABLE_BROWSER_AUTOMATION=true
+      - VIRTUAL_SCREENS=true
       # Plain http on localhost: Safari drops Secure cookies there, so turn Secure off locally.
       - COOKIE_SECURE=false
-      - BROWSER_VIEWER_URL=http://localhost:6080/vnc.html?autoconnect=1&resize=scale
     shm_size: "1gb"  # Chromium needs more shared memory than Docker's 64 MB default
     restart: unless-stopped
     # The web frontend (frontend/) is served by this same container at http://localhost:8000

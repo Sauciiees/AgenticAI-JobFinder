@@ -90,8 +90,19 @@ DATA_RETENTION_DAYS = _int("DATA_RETENTION_DAYS", 30)
 SENTRY_DSN = os.getenv("SENTRY_DSN", "")
 SENTRY_FRONTEND_DSN = os.getenv("SENTRY_FRONTEND_DSN", "")
 
-# Docker only: link to the noVNC view of the browser that automation drives.
-BROWSER_VIEWER_URL = os.getenv("BROWSER_VIEWER_URL") or None
+# Docker: every user's browser windows (job-board sign-in, auto-apply) run on their own virtual
+# screen, shown only to them in the web app's browser view (viewer.html). Off when running without
+# Docker: the windows then open on this computer's own desktop.
+VIRTUAL_SCREENS = _bool("VIRTUAL_SCREENS", False)
+# How many users can have a browser open at once (each one is a Chromium window: ~300-500 MB RAM).
+MAX_BROWSER_SCREENS = _int("MAX_BROWSER_SCREENS", 2)
+# Public build: most jobs one auto-apply run may submit to.
+MAX_APPLY_JOBS_PER_RUN = _int("MAX_APPLY_JOBS_PER_RUN", 5)
+
+# Public build with auto-apply: this computer reaches the web app through a Cloudflare quick tunnel
+# whose address changes on every start. Set to cloudflared's metrics server and the address is
+# stored in the shared database for the web app's Worker to find (tunnel.py). Empty: not used.
+TUNNEL_METRICS_URL = os.getenv("TUNNEL_METRICS_URL", "")      # e.g. http://tunnel:2000
 
 # Link shown to visitors next to the auto-apply dry run.
 DEMO_VIDEO_URL = os.getenv("DEMO_VIDEO_URL", "")

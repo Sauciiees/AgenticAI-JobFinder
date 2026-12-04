@@ -152,7 +152,8 @@ def job_search_agent(state: State):
       search_keyword = preferred_titles
       search_location = preferred_locations
 
-  if config.ENABLE_BROWSER_AUTOMATION:
+  # The public build searches over HTTP even with a browser: a browser per visitor's search is too heavy.
+  if config.ENABLE_BROWSER_AUTOMATION and not config.IS_PRODUCTION:
       all_jobs = _browser_job_search(search_keyword, search_location, time_filter)
   else:
       # Public demo: no browser in the container. All four boards' search pages and the job pages
@@ -434,6 +435,12 @@ def auto_apply_node(state: State):
           "application_results": [],
       }
   
+  # The public build caps how many applications one run submits.
+  skipped = []
+  if config.IS_PRODUCTION and len(scored_jobs) > config.MAX_APPLY_JOBS_PER_RUN:
+      skipped = scored_jobs[config.MAX_APPLY_JOBS_PER_RUN:]
+      scored_jobs = scored_jobs[:config.MAX_APPLY_JOBS_PER_RUN]
+
   # The user's CV as a local file the browser can upload (downloaded first if it's in a bucket)
   cv_filepath = _local_cv_path(user_id) or ""
   
@@ -462,7 +469,12 @@ def auto_apply_node(state: State):
           results = future.result(timeout=600)  # 10 min max for all jobs
       except Exception as e:
           print(f"Auto-Apply thread error: {e}")
-          results = []
+          # The browser couldn't start (e.g. all virtual screens busy): every job failed.
+          results = [{"job": j, "success": False, "final_status": "error", "steps_taken": 0,
+                      "action_log": [f"Auto-apply couldn't start: {e}"]} for j in scored_jobs]
+  results += [{"job": j, "success": False, "final_status": "skipped_limit", "steps_taken": 0,
+               "action_log": [f"Over the limit of {config.MAX_APPLY_JOBS_PER_RUN} applications per run"]}
+              for j in skipped]
   
   # Summarize results
   success_count = sum(1 for r in results if r.get("success"))

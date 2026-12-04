@@ -58,6 +58,55 @@ variables.
 
 **That's the demo online.** Share the `workers.dev` (or `pages.dev`) link.
 
+## 4. Optional: real auto-apply on the public site (runs on your computer)
+
+The public site normally runs auto-apply as a dry run, because Render's free server is too small
+for a real browser. Your own computer can do the real thing for every visitor with an account:
+while it's on, job-board sign-in, auto-apply and the live browser view go to it; when it's off,
+the site quietly falls back to the dry run. Guests always get the dry run.
+
+What visitors get: each person signs in to LinkedIn, JobsDB, JobBKK or JobTopGun in a **private
+browser view** inside the site (nobody else can see it), and the agent applies with that account.
+
+**Before you turn this on**, know what it means:
+- Visitors' browsing during sign-in and auto-apply comes **from your home internet connection**.
+  Sign-in windows can only open the job board itself (and Google, Facebook, Apple or Microsoft
+  sign-in). During auto-apply the browser can follow the job's own links.
+- Their job-board sessions (cookies) are **stored on your computer** (a Docker volume), and
+  applications go out under **their** accounts. Tell your users, and follow each board's terms.
+- Each open browser takes about 400 MB of memory; `MAX_BROWSER_SCREENS` (default 2) caps how
+  many people can use one at once. Others are asked to try again in a few minutes.
+- The browser can't open files on your computer or Chrome's settings pages, and it never sees the
+  server's keys.
+
+Setup (about 10 minutes, Docker Desktop must be installed and running):
+
+1. In the project folder, copy `.env.public.example` to `.env.public` and fill in the three values
+   from Render → your service → **Environment**: `DATABASE_URL`, `JWT_SECRET_KEY`,
+   `PROXY_SHARED_SECRET`. Keep your normal `.env` (it has `GOOGLE_API_KEY`).
+2. Start it:
+   ```
+   docker compose -f docker-compose.yml -f docker-compose.public.yml up -d --build
+   ```
+   This runs the full build and a Cloudflare **quick tunnel** (no Cloudflare account or domain
+   needed). The tunnel's address changes on every start; the app stores it in the database, and
+   your Worker finds it there within a minute.
+3. Make sure Render and the Worker run this version of the code (push to `main`, let both
+   deploy). The Worker needs no new settings.
+4. Check it: sign in on the public site with a real account (not a guest) → **Profile** →
+   *Job board sign-in* shows **Sign in to …** buttons. Click one: a new tab shows your private
+   browser view with the board's sign-in page.
+
+To stop: `docker compose -f docker-compose.yml -f docker-compose.public.yml down`. The site
+falls back to the dry run within about 20 seconds.
+
+**Logs:** `docker compose logs -f backend` shows `Public auto-apply: registered https://….trycloudflare.com`
+once the tunnel is up.
+
+**A fixed address instead (optional).** If you have a domain on Cloudflare, create a named tunnel
+(Zero Trust → Networks → Tunnels) pointing at `http://backend:8000`, and set the Worker variable
+`AUTOMATION_ORIGIN` to its https address. The Worker then skips the database lookup.
+
 ## Optional extras (add any time on Render → Environment; it redeploys by itself)
 
 | Add | What it gives you | Where to get it |
@@ -81,3 +130,5 @@ Storage.
 - [ ] A search returns LinkedIn jobs
 - [ ] `<Render URL>/api/config` says *Not found* (direct calls are blocked)
 - [ ] Add the Pages link at the top of `README.md`
+- [ ] Optional (part 4): with your computer's public auto-apply running, Profile shows working
+      *Sign in to …* buttons for a registered account, and the browser view tab connects

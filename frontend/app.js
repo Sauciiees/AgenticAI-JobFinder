@@ -192,7 +192,7 @@
     assets: "",
     selected: new Set(),
     boards: null,    // job-board sign-in status, from /api/job-boards
-    viewerUrl: null, // in Docker: the live view of the container's browser (noVNC), from /api/config
+    viewerUrl: null, // in Docker: the user's own browser view (viewer.html), when /api/config says browser_view
     busy: null,      // label while an agent call is running
     chatError: null, // { message, retry }
     pending: null,   // user message shown while waiting
@@ -490,26 +490,43 @@
     return out;
   }
 
-  /** Opens the board's sign-in window on this computer and waits for the user. Resolves to true when signed in. */
-  async function signInBoard(board, btn, note) {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** Real auto-apply and job-board sign-in: the browser build, and on the public site registered accounts only. */
+  function canAutomate() {
+    return !!state.config.automation && !(state.config.automation_needs_account && state.me?.is_guest);
+  }
+
+  /** Opens the board's sign-in window and waits for the user. Resolves to true when signed in.
+   *  In Docker the window is on the user's own virtual screen, shown in the browser view tab. */
+  async function signInBoard(board, btn, note, doneBtn) {
     btn.disabled = true;
-    if (state.viewerUrl) {
-      // Docker: the window opens on the container's virtual screen; show it in a tab (opened in the
-      // click itself so the popup isn't blocked).
-      window.open(state.viewerUrl, "jobfinder-browser");
-      note.textContent = board.can_verify
-        ? `${board.name} opened in the browser view tab. Sign in there and it closes by itself.`
-        : `${board.name} opened in the browser view tab. Sign in there, then close its tab with Ctrl+W.`;
-    } else {
-      note.textContent = board.can_verify
-        ? `A ${board.name} window opened on this computer. Sign in there and it closes by itself.`
-        : `A ${board.name} window opened on this computer. Sign in there, then close the window.`;
-    }
+    // Open the tab in the click itself so the popup isn't blocked.
+    const view = state.viewerUrl ? window.open(state.viewerUrl, "jobfinder-browser") : null;
+    let saidDone = false;
     try {
-      const r = await api("POST", `/api/job-boards/${board.key}/sign-in`);
-      let ok = r.signed_in;
-      if (ok === null) {
-        ok = await confirmDialog(`Did you sign in to ${board.name}?`,
+      await api("POST", `/api/job-boards/${board.key}/sign-in`);
+      note.textContent = state.viewerUrl
+        ? (board.can_verify
+          ? `${board.name} is open in the browser view tab. Sign in there and it closes by itself.`
+          : `${board.name} is open in the browser view tab. Sign in there, then choose "I've signed in".`)
+        : (board.can_verify
+          ? `A ${board.name} window opened on this computer. Sign in there and it closes by itself.`
+          : `A ${board.name} window opened on this computer. Sign in there, then close the window or choose "I've signed in".`);
+      if (doneBtn) {
+        doneBtn.hidden = false;
+        doneBtn.onclick = () => { saidDone = true; doneBtn.disabled = true; api("POST", `/api/job-boards/${board.key}/sign-in/done`).catch(() => {}); };
+      }
+      let task;
+      for (;;) {
+        await sleep(2000);
+        task = await api("GET", `/api/job-boards/${board.key}/sign-in`);
+        if (task.state !== "running") break;
+      }
+      if (task.state === "error") throw new ApiError(task.error || "The sign-in window closed unexpectedly.", 500);
+      let ok = task.result?.signed_in;
+      if (ok === null || ok === undefined) {
+        ok = saidDone || await confirmDialog(`Did you sign in to ${board.name}?`,
           "The agent will apply with that account. Choose No if you closed the window before signing in.",
           "Yes, I'm signed in", { danger: false, cancelLabel: "No" });
         await api("POST", `/api/job-boards/${board.key}/confirm`, { signed_in: ok });
@@ -519,10 +536,12 @@
       if (ok) toast(`Signed in to ${board.name}`);
       return ok;
     } catch (e) {
+      if (view && !view.closed && e.status !== 401) view.close();
       if (e.status !== 401) note.textContent = e.message;
       return false;
     } finally {
       btn.disabled = false;
+      if (doneBtn) { doneBtn.hidden = true; doneBtn.disabled = false; }
     }
   }
 
@@ -530,7 +549,8 @@
     const note = h("p", { class: "hint", role: "status" });
     const btn = h("button", { class: `btn ${board.signed_in ? "btn-outline" : "btn-primary"}`, type: "button" },
       board.signed_in ? "Sign in again" : `Sign in to ${board.name}`);
-    btn.addEventListener("click", async () => { if (await signInBoard(board, btn, note)) onChange(); });
+    const doneBtn = h("button", { class: "btn btn-outline", type: "button", hidden: true }, "I've signed in");
+    btn.addEventListener("click", async () => { if (await signInBoard(board, btn, note, doneBtn)) onChange(); });
     const when = board.updated_at ? formatDate(board.updated_at) : "";
     return h("li", { class: "board-row" },
       h("div", { class: "board-main" },
@@ -539,7 +559,7 @@
           board.signed_in ? icon("check_circle", "fill") : null,
           board.signed_in ? `Signed in${when ? ` · ${when}` : ""}` : "Not signed in"),
         note),
-      btn);
+      h("div", { class: "board-actions" }, doneBtn, btn));
   }
 
   // ============================================================
@@ -744,7 +764,7 @@
   function renderReview() {
     const jobs = state.scoredJobs;
     const n = jobs.length;
-    const live = !!state.config.automation;
+    const live = canAutomate();
     if (live && state.boards === null) loadBoards().then(() => { if (state.pipeline === "paused_for_review") renderChat({ keepScroll: true }); });
     const missing = live && state.boards ? boardsMissing(jobs) : [];
     const blocked = live && (state.boards === null || missing.length > 0);
@@ -945,13 +965,23 @@
 
   async function approve() {
     const jobs = state.scoredJobs;
-    const live = !!state.config.automation;
+    const live = canAutomate();
     const label = live
       ? `Applying to ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}. This can take a few minutes…`
       : `Planning ${jobs.length} ${jobs.length === 1 ? "application" : "applications"} (dry run)…`;
     await runAgent(label, async () => {
+      const chatId = state.chatId;
       try {
-        await api("POST", "/api/job-finder/resume", { session_id: state.chatId, feedback: "approve", jobs });
+        const r = await api("POST", "/api/job-finder/resume", { session_id: chatId, feedback: "approve", jobs });
+        // Real auto-apply runs in the background (it takes minutes): wait for it here.
+        if (r?.status === "running") {
+          for (;;) {
+            await sleep(3000);
+            const task = await api("GET", `/api/job-finder/apply-status/${encodeURIComponent(chatId)}`);
+            if (task.state === "error") throw new ApiError(task.error || "Auto-apply stopped unexpectedly.", 500);
+            if (task.state !== "running") break;
+          }
+        }
       } catch (e) {
         // The server refuses until the user has signed in to each board; show the sign-in step instead.
         if (e.status === 409 && e.detail?.boards) { await loadBoards(); toast(e.message); return; }
@@ -1062,7 +1092,7 @@
     v.replaceChildren(h("div", { class: "page" },
       h("header", { class: "page-head" }, h("div", null, h("h1", null, "Profile"), h("p", null, "Your agents use this to choose, score and tailor applications."))),
       renderProgress(p),
-      h("div", { class: "settings" }, renderCvSection(p), state.config.automation ? renderBoardsSection() : renderLockedBoardsSection()),
+      h("div", { class: "settings" }, renderCvSection(p), canAutomate() ? renderBoardsSection() : renderLockedBoardsSection()),
       form,
       h("div", { class: "settings" }, renderDangerSection())));
   }
@@ -1074,25 +1104,40 @@
     return h("section", { class: "setting", "aria-labelledby": "sec-boards" },
       h("div", { class: "setting-label" },
         h("h2", { id: "sec-boards" }, "Job board sign-in"),
-        h("p", null, "Sign in once on each site you want to auto-apply on. The agent uses these sessions and never logs in for you. The window opens on the computer running Job Finder.")),
+        h("p", null, state.viewerUrl
+          ? "Sign in once on each site you want to auto-apply on. The agent uses these sessions and never logs in for you. The site opens in a private browser view that only you can see."
+          : "Sign in once on each site you want to auto-apply on. The agent uses these sessions and never logs in for you. The window opens on the computer running Job Finder.")),
       h("div", { class: "setting-panel" }, list));
   }
 
-  /** The public demo has no browser, so job-board sign-in is shown but locked (the API refuses it too). */
+  /** Without the browser build (or as a guest on the public site), job-board sign-in is shown but locked (the API refuses it too). */
   function renderLockedBoardsSection() {
     const boards = ["LinkedIn", "JobsDB", "JobBKK", "JobTopGun"];
     const video = state.config.demo_video_url;
+    if (state.config.automation) {
+      return h("section", { class: "setting", "aria-labelledby": "sec-boards" },
+        h("div", { class: "setting-label" },
+          h("h2", { id: "sec-boards" }, "Job board sign-in"),
+          h("p", null, "Real auto-apply needs your own account. Guests can try everything else, and auto-apply runs as a dry run.")),
+        h("div", { class: "setting-panel" },
+          h("ul", { class: "boards boards-locked" }, boards.map((name) =>
+            h("li", { class: "board-row" },
+              h("div", { class: "board-main" },
+                h("span", { class: "board-name" }, name),
+                h("span", { class: "board-state" }, icon("lock"), "Needs an account")),
+              h("button", { class: "btn btn-outline", type: "button", disabled: true, "aria-disabled": "true" }, `Sign in to ${name}`))))));
+    }
     return h("section", { class: "setting", "aria-labelledby": "sec-boards" },
       h("div", { class: "setting-label" },
         h("h2", { id: "sec-boards" }, "Job board sign-in"),
-        h("p", null, "Real auto-apply runs only in the owner's local build, where you sign in once on each board and the agent applies with those sessions. This online demo never asks for or stores job-board logins.",
+        h("p", null, "Real auto-apply isn't available right now: it runs while the owner's auto-apply computer is online (or in the local build), where you sign in once on each board and the agent applies with those sessions. Until then, auto-apply runs as a dry run.",
           video ? [" ", h("a", { href: video, target: "_blank", rel: "noopener noreferrer" }, "Watch it apply for real")] : null)),
       h("div", { class: "setting-panel" },
         h("ul", { class: "boards boards-locked" }, boards.map((name) =>
           h("li", { class: "board-row" },
             h("div", { class: "board-main" },
               h("span", { class: "board-name" }, name),
-              h("span", { class: "board-state" }, icon("lock"), "Local build only")),
+              h("span", { class: "board-state" }, icon("lock"), "Not available right now")),
             h("button", { class: "btn btn-outline", type: "button", disabled: true, "aria-disabled": "true" }, `Sign in to ${name}`))))));
   }
 
@@ -1395,7 +1440,7 @@
     $("#shell").hidden = false;
     renderAvatar();
     renderGuestBanner();
-    state.viewerUrl = state.config.browser_viewer_url || null;
+    state.viewerUrl = state.config.browser_view ? "/viewer.html" : null;
     Promise.all([loadProfile(), loadSessions(), loadAppsCount()]).then(() => {
       // Redraw the greeting with the user's name once the profile is in (new chat only).
       if (route().name === "chat" && !state.chatId && !state.busy && !state.pending) renderChat();

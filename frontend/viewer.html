@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Your browser · Job Finder</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M13 9v6.5a5 5 0 0 1-10 0' fill='none' stroke='%230b57d0' stroke-width='3' stroke-linecap='round'/%3E%3Ccircle cx='13' cy='4.3' r='2.3' fill='%230b57d0'/%3E%3Cpath d='M17.5 8.5h3.5M17.5 13h3.5' stroke='%230b57d0' stroke-width='2.4' stroke-linecap='round' opacity='.55'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Google+Sans:wght@400;500;700&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Material+Symbols+Rounded:opsz,wght,FILL,GRAD@20..24,400,0..1,0&display=block">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/boot.js"></script>
+</head>
+<body class="viewer-page">
+  <header class="viewer-bar">
+    <span class="ms" aria-hidden="true">captive_portal</span>
+    <div class="viewer-title">
+      <h1 id="viewer-purpose">Your browser</h1>
+      <p id="viewer-status" role="status">Connecting…</p>
+    </div>
+    <button id="viewer-done" class="btn btn-primary" type="button" hidden>I've signed in</button>
+  </header>
+  <main id="viewer-screen" class="viewer-screen" aria-label="Your private browser window"></main>
+  <p class="viewer-foot">Only you can see this window. Type and click here as you would in a normal browser.</p>
+  <script type="module" src="/viewer.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "URLBlocklist": ["file://*", "chrome://*", "chrome-untrusted://*", "devtools://*", "view-source:*", "javascript://*"],
+  "URLAllowlist": ["chrome://new-tab-page", "chrome://newtab"],
+  "DownloadRestrictions": 3,
+  "PrintingEnabled": false,
+  "BrowserSignin": 0,
+  "PasswordManagerEnabled": false,
+  "ExtensionInstallBlocklist": ["*"]
+}

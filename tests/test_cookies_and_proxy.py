@@ -55,7 +55,7 @@ def test_job_board_routes_hidden_without_automation(client, make_user):
 def test_config_reports_public_mode(client):
     body = client.get("/api/config").json()
     assert body["automation"] is False
-    assert body["browser_viewer_url"] is None
+    assert body["browser_view"] is False
 
 
 def test_proxy_secret_required_when_configured(client, monkeypatch):

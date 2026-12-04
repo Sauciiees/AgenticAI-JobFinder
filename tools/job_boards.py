@@ -147,22 +147,57 @@ def _has_auth_cookie(context, board: dict) -> bool:
     return any(c["name"] == board["auth_cookie"] and c.get("value") for c in cookies)
 
 
-def open_sign_in_window(user_key: str, board_key: str) -> dict:
+# Sign-in windows may only go to the board itself and the usual "Sign in with ..." providers.
+SIGN_IN_PROVIDERS = ("accounts.google.com", "google.com", "facebook.com", "appleid.apple.com", "apple.com",
+                     "login.microsoftonline.com", "login.live.com", "microsoft.com")
+
+
+def _host_allowed(url: str, hosts: tuple) -> bool:
+    parsed = urlparse(url or "")
+    if parsed.scheme in ("about", "data", "blob"):
+        return True
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme in ("http", "https") and any(host == h or host.endswith("." + h) for h in hosts)
+
+
+def _keep_on_board(context, board: dict) -> None:
+    """Blocks top-level navigations away from the board and its sign-in providers."""
+    allowed = tuple(board["hosts"]) + SIGN_IN_PROVIDERS
+
+    def guard(route, request):
+        if request.is_navigation_request() and request.frame.parent_frame is None \
+                and not _host_allowed(request.url, allowed):
+            route.abort("blockedbyclient")
+        else:
+            route.continue_()
+
+    context.route("**/*", guard)
+
+
+def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event | None = None) -> dict:
     """
     Opens a visible browser on the user's own profile at the board's sign-in page and
-    blocks until the user closes it (or, for verifiable boards, until the sign-in is seen).
+    blocks until the user closes it, sets `finish` ("I'm done" in the web app), or, for
+    verifiable boards, until the sign-in is seen.
+
+    In Docker the window is on the user's private virtual screen (tools/screens.py).
 
     Returns {"board", "signed_in": True | False | None}; None means "can't tell, ask the user".
     """
     from playwright.sync_api import sync_playwright
+
+    from tools import screens
 
     board = BOARDS[board_key]
     lock = profile_lock(user_key)
     if not lock.acquire(blocking=False):
         raise RuntimeError("A browser window for your account is already open. Finish there first.")
     try:
-        with sync_playwright() as p:
-            context = p.chromium.launch_persistent_context(user_data_dir=profile_dir(user_key), **BROWSER_ARGS)
+        with screens.session(user_key, f"Sign in to {board['name']}") as screen, sync_playwright() as p:
+            context = p.chromium.launch_persistent_context(
+                user_data_dir=profile_dir(user_key), **screens.launch_args(BROWSER_ARGS, screen))
+            if screen is not None:
+                _keep_on_board(context, board)
             page = context.pages[0] if context.pages else context.new_page()
             page.goto(board["login_url"], wait_until="domcontentloaded")
 
@@ -171,7 +206,7 @@ def open_sign_in_window(user_key: str, board_key: str) -> dict:
             seen_at = None
             while time.monotonic() < deadline:
                 try:
-                    if not context.pages:
+                    if not context.pages or (finish is not None and finish.is_set()):
                         break
                     if board["auth_cookie"] is not None and _has_auth_cookie(context, board):
                         signed_in = True
@@ -182,6 +217,11 @@ def open_sign_in_window(user_key: str, board_key: str) -> dict:
                     context.pages[-1].wait_for_timeout(1000)
                 except Exception:
                     break  # the user closed the window
+            if board["auth_cookie"] is not None and not signed_in:
+                try:
+                    signed_in = _has_auth_cookie(context, board)
+                except Exception:
+                    pass
             try:
                 context.close()
             except Exception:

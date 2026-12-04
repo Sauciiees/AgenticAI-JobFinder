@@ -35,6 +35,7 @@ follow_imports = "silent"
 # this list to make CI pass.
 files = [
     "auth.py",
+    "background.py",
     "config.py",
     "database.py",
     "db_migrate.py",
@@ -50,4 +51,6 @@ files = [
     "tools/scraper.py",
     "tools/browser_profile.py",
     "tools/jobsdb_search.py",
+    "tools/screens.py",
+    "tunnel.py",
 ]

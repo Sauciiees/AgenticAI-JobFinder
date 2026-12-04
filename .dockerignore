@@ -7,6 +7,7 @@ uploads/
 jobfinder.db
 *.pdf
 .env
+.env.public
 .gitignore
 browser_profile/
 screenshots/

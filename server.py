@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import sentry_sdk
-from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, WebSocket, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langchain_core.runnables import RunnableConfig
@@ -17,11 +17,13 @@ from langgraph.types import Command
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+import background
 import config  # noqa: I001  (loads .env before anything reads settings)
 import demo
 import limits
 import models
 import retention
+import tunnel
 from agent import vector_store
 from agent.graph import app as langgraph_app
 from agent.parser import CONTENT_TYPES, chunk_text, detect_kind, extract_text
@@ -31,11 +33,12 @@ from auth import (
     get_password_hash,
     rotate_token_key,
     set_login_cookies,
+    user_from_token,
     verify_password_or_dummy,
 )
 from database import get_db, utcnow
 from storage import get_storage, user_prefix
-from tools import job_boards
+from tools import job_boards, screens
 
 if config.SENTRY_DSN:
     # send_default_pii=False: no cookies, headers with credentials, or IP addresses go to Sentry.
@@ -61,6 +64,7 @@ async def lifespan(_app: FastAPI):
     import threading
 
     threading.Thread(target=_startup_cleanup, name="startup-cleanup", daemon=True).start()
+    tunnel.start_registration()  # public auto-apply computer only
     yield
 
 
@@ -170,8 +174,8 @@ async def _verify_turnstile(token: str | None, ip: str) -> None:
 
 
 def _quotas_enforced() -> bool:
-    # The owner's local build (with browser automation) isn't limited; the public demo is.
-    return not config.ENABLE_BROWSER_AUTOMATION
+    # The owner's local build (with browser automation) isn't limited; anything public is.
+    return config.IS_PRODUCTION or not config.ENABLE_BROWSER_AUTOMATION
 
 
 def _runs_left(db: Session, user: models.User) -> int | None:
@@ -195,10 +199,13 @@ def _charge_agent_run(db: Session, user: models.User) -> None:
     limits.consume(db, "runs:global", limits.DAY)
 
 
-def _require_automation() -> None:
-    """Job-board sign-in and real auto-apply exist only in the local build with a browser."""
+def _require_automation(user: models.User | None = None) -> None:
+    """Job-board sign-in and real auto-apply exist only in the browser build; on the public site
+    they're for registered accounts, not guests."""
     if not config.ENABLE_BROWSER_AUTOMATION:
         raise HTTPException(status_code=404, detail="Browser automation is not available in this demo.")
+    if user is not None and not _real_apply_allowed(user):
+        raise HTTPException(status_code=403, detail="Create a free account to sign in to job boards and auto-apply.")
 
 @app.get("/api/health")
 async def health():
@@ -207,11 +214,14 @@ async def health():
 
 @app.get("/api/config")
 async def frontend_config():
-    """Settings the web app needs. browser_viewer_url is set in Docker, where the visible browser
-    windows (job-board sign-in, auto-apply) run on a virtual screen shown through noVNC."""
+    """Settings the web app needs. browser_view is true in Docker, where each user's browser
+    windows (job-board sign-in, auto-apply) run on their own virtual screen, shown in viewer.html."""
     return {
-        "browser_viewer_url": config.BROWSER_VIEWER_URL if config.ENABLE_BROWSER_AUTOMATION else None,
         "automation": config.ENABLE_BROWSER_AUTOMATION,
+        # Browser windows show in the web app's own browser view (each user sees only theirs).
+        "browser_view": config.ENABLE_BROWSER_AUTOMATION and config.VIRTUAL_SCREENS,
+        # Guests get the dry run; signing in to job boards needs a registered account.
+        "automation_needs_account": config.ENABLE_BROWSER_AUTOMATION and config.IS_PRODUCTION,
         "turnstile_site_key": config.TURNSTILE_SITE_KEY or None,
         "sentry_dsn": config.SENTRY_FRONTEND_DSN or None,
         "environment": config.APP_ENV,
@@ -475,21 +485,102 @@ async def select_jobs(
     except Exception:
         raise _server_error("SELECT-JOBS") from None
 
+_STATUS_BY_RESULT = {
+    "submitted": "Applied",
+    "dry_run": "Dry run (not submitted)",
+    "captcha_timeout": "Requires Manual Intervention",
+    "login_required": "Sign-in needed",
+    "skipped_limit": "Not applied (run limit)",
+}
+
+
+def _application_status(final_status: str) -> str:
+    if final_status in _STATUS_BY_RESULT:
+        return _STATUS_BY_RESULT[final_status]
+    if final_status in ("stuck", "error", "max_steps_reached", "no_url"):
+        return f"Failed ({final_status})"
+    return "Applied"
+
+
+def _log_applications(db: Session, user_id: int, req: ResumeSessionRequest, final_state: dict) -> None:
+    """Records one application per approved job, with the outcome the apply step reported."""
+    raw_assets = final_state.get("tailored_assets", {}).get("top_job_assets", "Assets generated but empty.")
+    # Safely convert to a string if the LLM returned a list or dictionary
+    if isinstance(raw_assets, list):
+        if len(raw_assets) > 0 and isinstance(raw_assets[0], dict) and "text" in raw_assets[0]:
+            assets_str = raw_assets[0]["text"]
+        else:
+            assets_str = json.dumps(raw_assets)
+    elif isinstance(raw_assets, dict):
+        assets_str = json.dumps(raw_assets)
+    else:
+        assets_str = str(raw_assets)
+    assets_preview = assets_str[:500] + "..." if len(assets_str) > 500 else assets_str
+
+    application_results = final_state.get("application_results", [])
+    result_map = {f"{r.get('title')}_{r.get('company')}": r for r in application_results}
+    if req.jobs:
+        for j in req.jobs:
+            r = result_map.get(f"{j.get('title')}_{j.get('company')}", {})
+            db.add(models.Application(
+                user_id=user_id,
+                job_title=j.get("title", "Unknown"),
+                company=j.get("company", "Unknown"),
+                logo_url=j.get("logo_url", ""),
+                status=_application_status(r.get("final_status", "Applied")),
+                assets_preview=assets_preview,
+            ))
+    else:
+        db.add(models.Application(
+            user_id=user_id,
+            job_title=req.job_title,
+            company=req.company,
+            logo_url="",
+            status="Applied",
+            assets_preview=assets_preview,
+        ))
+    db.commit()
+
+
+def _real_apply_allowed(user: models.User) -> bool:
+    """Real auto-apply needs the browser build; on the public site it's for registered accounts only."""
+    return config.ENABLE_BROWSER_AUTOMATION and not (config.IS_PRODUCTION and user.is_guest)
+
+
+def _run_resume(req: ResumeSessionRequest, user_id: int, real_apply: bool) -> dict:
+    run_config: RunnableConfig = {"configurable": {"thread_id": req.session_id}}
+    command: Command = Command(resume=req.feedback, update={"real_apply": real_apply})
+    for _event in langgraph_app.stream(command, run_config, stream_mode="values"):
+        pass
+    final_state = langgraph_app.get_state(run_config).values
+    from database import SessionLocal
+    with SessionLocal() as db:
+        _log_applications(db, user_id, req, final_state)
+    results = final_state.get("application_results", []) or []
+    return {"submitted": sum(1 for r in results if r.get("final_status") == "submitted"), "total": len(results)}
+
+
+def _apply_task_key(user_id: int, session_id: str) -> str:
+    return f"apply:user_{user_id}:{session_id}"
+
+
 @app.post("/api/job-finder/resume")
-async def resume_job_search(
+def resume_job_search(
     req: ResumeSessionRequest,
     current_user: models.User = Depends(get_current_user),
-    db: Session = Depends(get_db)  # <-- INJECT DATABASE SESSION
+    db: Session = Depends(get_db)
 ):
-    """Resumes the paused agent (real auto-apply locally, the dry run in the demo) and logs the applications."""
+    """Resumes the paused agent and logs the applications.
+
+    Real auto-apply (browser build) runs in the background: this returns {"status": "running"} at
+    once and the web app polls /api/job-finder/apply-status. The dry run finishes in the request."""
     _require_own_session(req.session_id, current_user, db).updated_at = utcnow()
     db.commit()
-    if req.feedback == "approve":
-        _charge_agent_run(db, current_user)
+    real_apply = req.feedback == "approve" and _real_apply_allowed(current_user)
     run_config: RunnableConfig = {"configurable": {"thread_id": req.session_id}}
 
     # 0. The agent never logs in: the user must have signed in to each job board themselves first.
-    if req.feedback == "approve" and config.ENABLE_BROWSER_AUTOMATION:
+    if real_apply:
         pending_jobs = langgraph_app.get_state(run_config).values.get("scored_jobs", []) or req.jobs or []
         missing = job_boards.missing_sign_ins(f"user_{current_user.id}", [j.get("link", "") for j in pending_jobs])
         if missing:
@@ -498,79 +589,39 @@ async def resume_job_search(
                 "message": f"Sign in to {names} first, so the agent can apply with your own account.",
                 "boards": missing,
             })
+        if background.running_for(f"apply:user_{current_user.id}:"):
+            raise HTTPException(status_code=409, detail="Your other auto-apply run is still going. Wait for it to finish.")
+        if screens.enabled() and screens.in_use() >= config.MAX_BROWSER_SCREENS and not screens.get(f"user_{current_user.id}"):
+            raise HTTPException(status_code=503, detail="All browser windows are in use by other people right now. "
+                                                        "Please try again in a few minutes.")
+
+    if req.feedback == "approve":
+        _charge_agent_run(db, current_user)
+
+    if real_apply:
+        user_id = current_user.id
+        try:
+            background.start(_apply_task_key(user_id, req.session_id),
+                             lambda task: _run_resume(req, user_id, True))
+        except background.AlreadyRunning as e:
+            raise HTTPException(status_code=409, detail=str(e)) from None
+        return {"status": "running", "message": "Applying in your browser window."}
 
     try:
-        # 1. Resume the agent with the user's approval
-        for _event in langgraph_app.stream(Command(resume=req.feedback), run_config, stream_mode="values"):
-            pass
-            
-        # 2. Get the final assets the AI generated
-        final_state = langgraph_app.get_state(run_config).values
-        raw_assets = final_state.get("tailored_assets", {}).get("top_job_assets", "Assets generated but empty.")
-        
-        # Safely convert to a string if the LLM returned a list or dictionary
-        if isinstance(raw_assets, list):
-            # Try to extract the text block if it's Anthropic format, otherwise dump to JSON string
-            if len(raw_assets) > 0 and isinstance(raw_assets[0], dict) and "text" in raw_assets[0]:
-                assets_str = raw_assets[0]["text"]
-            else:
-                assets_str = json.dumps(raw_assets)
-        elif isinstance(raw_assets, dict):
-            assets_str = json.dumps(raw_assets)
-        else:
-            assets_str = str(raw_assets)
-            
-        assets_preview = assets_str[:500] + "..." if len(assets_str) > 500 else assets_str
-        
-        application_results = final_state.get("application_results", [])
-        result_map = {f"{r.get('title')}_{r.get('company')}": r for r in application_results}
-        
-        if req.jobs:
-            for j in req.jobs:
-                key = f"{j.get('title')}_{j.get('company')}"
-                r = result_map.get(key, {})
-                
-                final_status = r.get("final_status", "Applied")
-                if final_status == "submitted":
-                    status = "Applied"
-                elif final_status == "dry_run":
-                    status = "Dry run (not submitted)"
-                elif final_status == "captcha_timeout":
-                    status = "Requires Manual Intervention"
-                elif final_status == "login_required":
-                    status = "Sign-in needed"
-                elif final_status in ["stuck", "error", "max_steps_reached", "no_url"]:
-                    status = f"Failed ({final_status})"
-                else:
-                    status = "Applied"
-                    
-                new_app = models.Application(
-                    user_id=current_user.id,
-                    job_title=j.get("title", "Unknown"),
-                    company=j.get("company", "Unknown"),
-                    logo_url=j.get("logo_url", ""),
-                    status=status,
-                    assets_preview=assets_preview
-                )
-                db.add(new_app)
-        else:
-            new_app = models.Application(
-                user_id=current_user.id,
-                job_title=req.job_title,
-                company=req.company,
-                logo_url="",
-                status="Applied",
-                assets_preview=assets_preview
-            )
-            db.add(new_app)
-            
-        db.commit()
-        
+        _run_resume(req, current_user.id, False)
         return {"status": "completed", "message": "Applications logged successfully!"}
-
     except Exception:
         db.rollback()
         raise _server_error("RESUME") from None
+
+
+@app.get("/api/job-finder/apply-status/{session_id}")
+def apply_status(session_id: str, current_user: models.User = Depends(get_current_user)):
+    """Progress of a background auto-apply run started by /api/job-finder/resume."""
+    task = background.get(_apply_task_key(current_user.id, session_id))
+    if task is None:
+        raise HTTPException(status_code=404, detail="No auto-apply run for this chat.")
+    return task.public()
 
 # (The old unauthenticated GET /api/applications/{user_id} was removed: it let anyone read any
 #  user's applications. Use the signed-in GET /api/applications below.)
@@ -717,6 +768,18 @@ async def delete_account(
         raise _server_error("DELETE-ACCOUNT") from None
     clear_login_cookies(response)
     return {"status": "deleted"}
+
+
+@app.get("/internal/automation-origin")
+def automation_origin(request: Request):
+    """For the web app's Worker: where the public auto-apply computer is (or null). Needs the
+    proxy secret, like everything the Worker sends."""
+    if not _from_proxy(request):
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        return {"origin": tunnel.read_origin()}
+    except Exception:
+        return {"origin": None}
 
 
 @app.post("/internal/cleanup")
@@ -978,31 +1041,166 @@ def _board_or_404(board: str) -> str:
 @app.get("/api/job-boards")
 def get_job_boards(current_user: models.User = Depends(get_current_user)):
     """Which job boards this user has signed in to for auto-apply."""
-    _require_automation()
+    _require_automation(current_user)
     return job_boards.status(f"user_{current_user.id}")
 
-@app.post("/api/job-boards/{board}/sign-in")
+
+def _sign_in_task_key(user_id: int, board: str) -> str:
+    return f"signin:user_{user_id}:{board}"
+
+
+@app.post("/api/job-boards/{board}/sign-in", status_code=202)
 def sign_in_job_board(board: str, current_user: models.User = Depends(get_current_user)):
-    """Opens a browser window on this computer at the board's sign-in page, in the user's own
-    profile, and waits until the user closes it. Sync def: FastAPI runs it in a worker thread."""
-    _require_automation()
+    """Opens a browser window at the board's sign-in page, in the user's own profile (in Docker, on
+    their private screen, shown in the web app's browser view). Returns at once; the web app polls
+    GET /api/job-boards/{board}/sign-in until the user has finished."""
+    _require_automation(current_user)
     _board_or_404(board)
+    user_key = f"user_{current_user.id}"
+    if background.running_for(f"signin:{user_key}:") or background.running_for(f"apply:{user_key}:"):
+        raise HTTPException(status_code=409, detail="A browser window for your account is already open. Finish there first.")
+    if screens.enabled() and screens.in_use() >= config.MAX_BROWSER_SCREENS:
+        raise HTTPException(status_code=503, detail="All browser windows are in use by other people right now. "
+                                                    "Please try again in a few minutes.")
     try:
-        result = job_boards.open_sign_in_window(f"user_{current_user.id}", board)
-    except RuntimeError as e:
-        raise HTTPException(status_code=409, detail=str(e)) from e
-    except Exception:
-        err = _server_error("JOB-BOARD SIGN-IN")
-        err.detail = "Couldn't open the browser window. Please try again."
-        raise err from None
-    return result
+        task = background.start(
+            _sign_in_task_key(current_user.id, board),
+            lambda t: job_boards.open_sign_in_window(user_key, board, finish=t.finish),
+        )
+    except background.AlreadyRunning as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    return task.public()
+
+
+@app.get("/api/job-boards/{board}/sign-in")
+def sign_in_status(board: str, current_user: models.User = Depends(get_current_user)):
+    """{"state": "running" | "done" | "error", "result": {"board", "signed_in"}, "error"}"""
+    _require_automation(current_user)
+    _board_or_404(board)
+    task = background.get(_sign_in_task_key(current_user.id, board))
+    if task is None:
+        raise HTTPException(status_code=404, detail="No sign-in window was opened.")
+    return task.public()
+
+
+@app.post("/api/job-boards/{board}/sign-in/done")
+def finish_sign_in(board: str, current_user: models.User = Depends(get_current_user)):
+    """The user says they're done in the sign-in window: close it."""
+    _require_automation(current_user)
+    _board_or_404(board)
+    task = background.get(_sign_in_task_key(current_user.id, board))
+    if task is not None:
+        task.finish.set()
+    return {"ok": True}
+
 
 @app.post("/api/job-boards/{board}/confirm")
 def confirm_job_board(board: str, req: BoardConfirmRequest, current_user: models.User = Depends(get_current_user)):
     """For boards whose sign-in can't be checked automatically, the user says whether it worked."""
-    _require_automation()
+    _require_automation(current_user)
     _board_or_404(board)
     return job_boards.set_signed_in(f"user_{current_user.id}", board, req.signed_in, verified=False)
+
+
+# Browser view: the user's own virtual screen in the web app (viewer.html, Docker only).
+@app.get("/api/browser-view/status")
+def browser_view_status(current_user: models.User = Depends(get_current_user)):
+    """Whether this user has a browser window open right now, and what it's for."""
+    _require_automation(current_user)
+    screen = screens.get(f"user_{current_user.id}")
+    sign_ins = background.running_for(f"signin:user_{current_user.id}:")
+    return {
+        "enabled": screens.enabled(),
+        "active": screen is not None,
+        "purpose": screen.purpose if screen else None,
+        "sign_in_board": sign_ins[0].key.rsplit(":", 1)[1] if sign_ins else None,
+    }
+
+
+def _ws_origin_ok(websocket: WebSocket) -> bool:
+    """The websocket must come from our own web app (a cross-site page can't open it with the
+    user's cookie: SameSite=Strict already stops that, this is a second check)."""
+    origin = websocket.headers.get("origin", "")
+    host = websocket.headers.get("x-forwarded-host") if _ws_from_proxy(websocket) else None
+    host = host or websocket.headers.get("host", "")
+    try:
+        from urllib.parse import urlparse
+        return bool(origin) and urlparse(origin).netloc == host
+    except ValueError:
+        return False
+
+
+def _ws_from_proxy(websocket: WebSocket) -> bool:
+    sent = websocket.headers.get("x-proxy-secret", "")
+    return bool(config.PROXY_SHARED_SECRET) and hmac.compare_digest(sent, config.PROXY_SHARED_SECRET)
+
+
+@app.websocket("/api/browser-view/ws")
+async def browser_view_ws(websocket: WebSocket):
+    """Streams the signed-in user's own virtual screen (VNC over a websocket, for noVNC in
+    viewer.html). Nobody can reach another user's screen: the screen is looked up by the user
+    the session cookie belongs to."""
+    import asyncio
+
+    from database import SessionLocal
+
+    if (config.PROXY_SHARED_SECRET and not _ws_from_proxy(websocket)) or not _ws_origin_ok(websocket):
+        await websocket.close(code=4403)
+        return
+    with SessionLocal() as db:
+        user = user_from_token(websocket.cookies.get(config.SESSION_COOKIE), db)
+        allowed = user is not None and config.ENABLE_BROWSER_AUTOMATION and _real_apply_allowed(user)
+        user_key = f"user_{user.id}" if user else ""
+    if not allowed:
+        await websocket.close(code=4401)
+        return
+    screen = screens.get(user_key)
+    if screen is None:
+        await websocket.close(code=4404)  # no window open right now; the viewer retries
+        return
+
+    offered = [p.strip() for p in websocket.headers.get("sec-websocket-protocol", "").split(",") if p.strip()]
+    await websocket.accept(subprotocol="binary" if "binary" in offered else None)
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", screen.vnc_port)
+    except OSError:
+        await websocket.close(code=1011)
+        return
+
+    async def to_vnc():
+        while True:
+            msg = await websocket.receive()
+            if msg["type"] == "websocket.disconnect":
+                break
+            data = msg.get("bytes") or (msg.get("text") or "").encode()
+            writer.write(data)
+            await writer.drain()
+
+    async def from_vnc():
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            await websocket.send_bytes(data)
+
+    tasks = [asyncio.create_task(to_vnc()), asyncio.create_task(from_vnc())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for t in tasks:
+            t.cancel()
+        writer.close()
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
+# The noVNC client for viewer.html, from the Docker image's novnc package (same origin as the API,
+# so the web app's Content-Security-Policy allows it).
+NOVNC_DIR = os.getenv("NOVNC_DIR", "/usr/share/novnc")
+if config.ENABLE_BROWSER_AUTOMATION and os.path.isdir(os.path.join(NOVNC_DIR, "core")):
+    app.mount("/api/browser-view/novnc", StaticFiles(directory=NOVNC_DIR), name="novnc")
 
 
 # 3. Serve the web frontend (frontend/) at "/". Mounted last so every /api route above takes priority.
