@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 import config
 from agent import vector_store
 from database import utcnow
-from models import ChatSession, UsageCounter, User
+from models import AgentRun, ChatSession, UsageCounter, User
 from storage import get_storage, user_prefix
 
 log = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ def delete_user_everything(db: Session, user: User) -> None:
     _delete_threads(thread_ids)
     # SQLite can hand this id to the next new user; don't let them inherit today's counters.
     db.execute(delete(UsageCounter).where(UsageCounter.key.like(f"%:user:{user.id}")))
+    db.execute(delete(AgentRun).where(AgentRun.user_id == user.id))
     db.delete(user)
     db.commit()
 
@@ -57,7 +58,7 @@ def delete_cv(db: Session, user: User) -> None:
 
 def run_cleanup(db: Session, now: datetime | None = None) -> dict[str, int]:
     now = now or utcnow()
-    counts = {"guests": 0, "cvs": 0, "chats": 0, "counters": 0}
+    counts = {"guests": 0, "cvs": 0, "chats": 0, "counters": 0, "runs": 0}
 
     guest_cutoff = now - timedelta(hours=config.GUEST_TTL_HOURS)
     for guest in db.scalars(select(User).where(User.is_guest.is_(True), User.created_at < guest_cutoff)).all():
@@ -74,6 +75,10 @@ def run_cleanup(db: Session, now: datetime | None = None) -> dict[str, int]:
     for chat in old_chats:
         db.delete(chat)
         counts["chats"] += 1
+    db.commit()
+
+    old_runs = db.execute(delete(AgentRun).where(AgentRun.started_at < data_cutoff))
+    counts["runs"] = old_runs.rowcount or 0  # type: ignore[attr-defined]
     db.commit()
 
     result = db.execute(delete(UsageCounter).where(UsageCounter.expires_at < int(time.time())))

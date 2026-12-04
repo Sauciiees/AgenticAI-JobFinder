@@ -52,5 +52,5 @@ files = [
     "tools/browser_profile.py",
     "tools/jobsdb_search.py",
     "tools/screens.py",
-    "tunnel.py",
+    "tunnel.py", "run_control.py", "tools/apply_guard.py",
 ]

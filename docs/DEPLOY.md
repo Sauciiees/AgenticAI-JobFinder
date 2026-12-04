@@ -100,6 +100,17 @@ Setup (about 10 minutes, Docker Desktop must be installed and running):
 To stop: `docker compose -f docker-compose.yml -f docker-compose.public.yml down`. The site
 falls back to the dry run within about 20 seconds.
 
+**Off switch, without touching your computer.** Set `OWNER_USERNAMES` to your Job Finder username
+on Render (and in `.env.public`). Your Profile page then has a *Site owner* section with
+**Pause real auto-apply for everyone**: the site gives everyone the dry run at once, and runs
+that are going stop after their current step. Each user also has a **Stop** button while the agent
+applies for them.
+
+**What the agent may do.** A rule guard checks every action the model picks before it runs
+(`tools/apply_guard.py`): it never pays, never downloads, never follows mailto/tel/app links, never
+types card or bank details, and never applies to a job it already applied to. Every run is saved
+(`agent_runs` table) with its model, prompt version, model calls and the outcome of each job.
+
 **Logs:** `docker compose logs -f backend` shows `Public auto-apply: registered https://….trycloudflare.com`
 once the tunnel is up.
 
@@ -114,6 +125,7 @@ once the tunnel is up.
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | "I'm human" check on sign-up and guest accounts (recommended once you share the link widely) | Cloudflare → Turnstile → Add widget, hostname `<name>.pages.dev` |
 | `SENTRY_DSN`, `SENTRY_FRONTEND_DSN` | Error alerts | https://sentry.io, one Python and one Browser project |
 | `DEMO_VIDEO_URL` | A "watch the real thing" link next to the dry run | Your video link |
+| `OWNER_USERNAMES` | The *Site owner* controls in your Profile: the off switch for real auto-apply | Your Job Finder username |
 
 **Retention.** Old data (guests after 24 hours, CVs and idle chats after 30 days) is deleted every
 time the API starts, and the free instance restarts after each idle period. For a fixed daily run

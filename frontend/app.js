@@ -494,7 +494,8 @@
 
   /** Real auto-apply and job-board sign-in: the browser build, and on the public site registered accounts only. */
   function canAutomate() {
-    return !!state.config.automation && !(state.config.automation_needs_account && state.me?.is_guest);
+    return !!state.config.automation && !state.config.automation_paused
+      && !(state.config.automation_needs_account && state.me?.is_guest);
   }
 
   /** Opens the board's sign-in window and waits for the user. Resolves to true when signed in.
@@ -877,7 +878,11 @@
       const watch = state.viewerUrl && state.busy.startsWith("Applying")
         ? h("a", { href: state.viewerUrl, target: "jobfinder-browser", rel: "noopener" }, "Watch the browser")
         : null;
-      thread.append(h("div", { class: "thinking", role: "status" }, logoMark(), h("span", { class: "thinking-text" }, state.busy), watch));
+      const stop = state.applying
+        ? h("button", { class: "btn btn-text-only", type: "button", disabled: state.stopping, onclick: stopApply },
+          icon("stop_circle"), state.stopping ? "Stopping after this step…" : "Stop")
+        : null;
+      thread.append(h("div", { class: "thinking", role: "status" }, logoMark(), h("span", { class: "thinking-text" }, state.busy), watch, stop));
     }
     if (state.chatError) {
       thread.append(h("div", { class: "msg msg-ai is-error" }, logoMark(),
@@ -963,6 +968,19 @@
     }, submitSelection);
   }
 
+  /** The Stop button: the agent finishes its current step, then stops. */
+  async function stopApply() {
+    state.stopping = true;
+    renderChat({ keepScroll: true });
+    try {
+      await api("POST", "/api/job-finder/apply-stop");
+    } catch (e) {
+      state.stopping = false;
+      toast(e.message);
+      renderChat({ keepScroll: true });
+    }
+  }
+
   async function approve() {
     const jobs = state.scoredJobs;
     const live = canAutomate();
@@ -971,15 +989,24 @@
       : `Planning ${jobs.length} ${jobs.length === 1 ? "application" : "applications"} (dry run)…`;
     await runAgent(label, async () => {
       const chatId = state.chatId;
+      let outcome = null;
       try {
         const r = await api("POST", "/api/job-finder/resume", { session_id: chatId, feedback: "approve", jobs });
         // Real auto-apply runs in the background (it takes minutes): wait for it here.
         if (r?.status === "running") {
-          for (;;) {
-            await sleep(3000);
-            const task = await api("GET", `/api/job-finder/apply-status/${encodeURIComponent(chatId)}`);
-            if (task.state === "error") throw new ApiError(task.error || "Auto-apply stopped unexpectedly.", 500);
-            if (task.state !== "running") break;
+          state.applying = true;
+          state.stopping = false;
+          renderChat({ keepScroll: true });
+          try {
+            for (;;) {
+              await sleep(3000);
+              const task = await api("GET", `/api/job-finder/apply-status/${encodeURIComponent(chatId)}`);
+              if (task.state === "error") throw new ApiError(task.error || "Auto-apply stopped unexpectedly.", 500);
+              if (task.state !== "running") { outcome = task.result; break; }
+            }
+          } finally {
+            state.applying = false;
+            state.stopping = false;
           }
         }
       } catch (e) {
@@ -992,7 +1019,16 @@
       state.pipeline = "idle";
       await loadAppsCount();
       refreshMe();
-      toast(live ? `Logged ${jobs.length} ${jobs.length === 1 ? "application" : "applications"}` : "Dry run finished. Nothing was submitted.");
+      if (!live) toast("Dry run finished. Nothing was submitted.");
+      else if (outcome) {
+        // Say plainly when something was skipped; the details are in the chat message.
+        const notes = [`${outcome.submitted} of ${outcome.total} submitted`];
+        if (outcome.already_applied) notes.push(`${outcome.already_applied} skipped (already applied)`);
+        if (outcome.stopped === "stopped") notes.push("stopped by you");
+        else if (outcome.stopped === "paused_by_owner") notes.push("paused by the site owner");
+        else if (outcome.stopped === "ai_unavailable") notes.push("AI service unavailable");
+        toast(notes.join(" · "));
+      }
     }, approve);
   }
 
@@ -1094,7 +1130,45 @@
       renderProgress(p),
       h("div", { class: "settings" }, renderCvSection(p), canAutomate() ? renderBoardsSection() : renderLockedBoardsSection()),
       form,
+      state.me?.is_owner ? h("div", { class: "settings" }, renderOwnerSection()) : null,
       h("div", { class: "settings" }, renderDangerSection())));
+  }
+
+  /** Only for the site owner: the off switch for real auto-apply on the public site. */
+  function renderOwnerSection() {
+    const status = h("p", { class: "hint", role: "status" }, "Loading…");
+    const btn = h("button", { class: "btn btn-outline", type: "button", disabled: true }, "…");
+    let paused = false;
+    const draw = (s) => {
+      paused = !!s.paused;
+      status.textContent = !s.applies
+        ? "This build is local, so the switch has no effect here. It applies on the public site."
+        : paused ? "Paused: everyone gets the dry run. Runs that were going stopped at their next step."
+          : "On: signed-in users can auto-apply for real.";
+      btn.textContent = paused ? "Turn real auto-apply back on" : "Pause real auto-apply for everyone";
+      btn.className = `btn ${paused ? "btn-primary" : "btn-danger"}`;
+      btn.disabled = false;
+    };
+    api("GET", "/api/admin/auto-apply").then(draw).catch((e) => { status.textContent = e.message; });
+    btn.addEventListener("click", async () => {
+      if (!paused) {
+        const ok = await confirmDialog("Pause real auto-apply?",
+          "Everyone gets the dry run until you turn it back on. Runs that are going stop after their current step.", "Pause it");
+        if (!ok) return;
+      }
+      btn.disabled = true;
+      try {
+        draw(await api("PUT", "/api/admin/auto-apply", { paused: !paused }));
+      } catch (e) {
+        status.textContent = e.message;
+        btn.disabled = false;
+      }
+    });
+    return h("section", { class: "setting", "aria-labelledby": "sec-owner" },
+      h("div", { class: "setting-label" },
+        h("h2", { id: "sec-owner" }, "Site owner"),
+        h("p", null, "Only you see this. Stops real auto-apply on the public site at once, without a redeploy.")),
+      h("div", { class: "setting-panel" }, btn, status));
   }
 
   function renderBoardsSection() {
@@ -1114,6 +1188,19 @@
   function renderLockedBoardsSection() {
     const boards = ["LinkedIn", "JobsDB", "JobBKK", "JobTopGun"];
     const video = state.config.demo_video_url;
+    if (state.config.automation && state.config.automation_paused) {
+      return h("section", { class: "setting", "aria-labelledby": "sec-boards" },
+        h("div", { class: "setting-label" },
+          h("h2", { id: "sec-boards" }, "Job board sign-in"),
+          h("p", null, "Real auto-apply is paused by the site owner right now. Everything else works, and auto-apply runs as a dry run until it's back.")),
+        h("div", { class: "setting-panel" },
+          h("ul", { class: "boards boards-locked" }, boards.map((name) =>
+            h("li", { class: "board-row" },
+              h("div", { class: "board-main" },
+                h("span", { class: "board-name" }, name),
+                h("span", { class: "board-state" }, icon("pause_circle"), "Paused")),
+              h("button", { class: "btn btn-outline", type: "button", disabled: true, "aria-disabled": "true" }, `Sign in to ${name}`))))));
+    }
     if (state.config.automation) {
       return h("section", { class: "setting", "aria-labelledby": "sec-boards" },
         h("div", { class: "setting-label" },

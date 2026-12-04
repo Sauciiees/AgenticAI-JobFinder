@@ -106,3 +106,12 @@ TUNNEL_METRICS_URL = os.getenv("TUNNEL_METRICS_URL", "")      # e.g. http://tunn
 
 # Link shown to visitors next to the auto-apply dry run.
 DEMO_VIDEO_URL = os.getenv("DEMO_VIDEO_URL", "")
+
+# Which Gemini models the agents use. Saved with every auto-apply run (agent_runs), so results
+# can be compared when one changes.
+CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-3.1-flash-lite")
+VISION_MODEL = os.getenv("VISION_MODEL", "gemini-3.1-flash-lite")
+
+# Accounts (usernames, comma-separated) that may use the owner's controls: the off switch for real
+# auto-apply on the public site, and the run stats.
+OWNER_USERNAMES = {u.strip().lower() for u in os.getenv("OWNER_USERNAMES", "").split(",") if u.strip()}

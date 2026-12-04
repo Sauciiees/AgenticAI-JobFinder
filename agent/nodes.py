@@ -10,7 +10,7 @@ from agent.state import State
 from tools import ALL_TOOLS
 
 # Initialize Gemini models (using a stable model version)
-llm = ChatGoogleGenerativeAI(model="gemini-3.1-flash-lite", temperature=0.2)
+llm = ChatGoogleGenerativeAI(model=config.CHAT_MODEL, temperature=0.2)
 llm_with_tools = llm.bind_tools(ALL_TOOLS)
 
 
@@ -417,6 +417,106 @@ def _local_cv_path(user_id: str) -> str | None:
   return get_storage().local_copy(key) if key else None
 
 
+def _job_key(link: str) -> str:
+  """A job link without scheme, query or fragment, so tracking parameters don't hide a repeat."""
+  from urllib.parse import urlsplit
+  parts = urlsplit((link or "").strip())
+  return f"{(parts.hostname or '').lower().removeprefix('www.')}{parts.path.rstrip('/')}" if parts.hostname else ""
+
+
+def _name_key(job: dict) -> tuple[str, str]:
+  return (" ".join(str(job.get("company") or "").lower().split()), " ".join(str(job.get("title") or "").lower().split()))
+
+
+# Applications with these statuses count as "already applied": the agent won't apply again.
+DONE_STATUSES = ("Applied", "Unconfirmed")
+
+
+def _already_applied(user_id: str, jobs: list[dict]) -> dict[int, str]:
+  """Jobs (by index) the user has already applied to, with when. Matched on the job's link, or on
+  the same company and title. A repeat within this same batch counts too."""
+  from database import SessionLocal
+  from models import Application
+
+  with SessionLocal() as db:
+      rows = db.query(Application).filter(Application.user_id == vector_store.to_user_id(user_id),
+                                          Application.status.in_(DONE_STATUSES)).all()
+      by_link = {_job_key(r.job_link or ""): r.timestamp for r in rows if r.job_link}
+      by_name = {_name_key({"company": r.company, "title": r.job_title}): r.timestamp for r in rows}
+  found: dict[int, str] = {}
+  seen_links: set[str] = set()
+  seen_names: set[tuple[str, str]] = set()
+  for i, job in enumerate(jobs):
+      link, name = _job_key(job.get("link", "")), _name_key(job)
+      when = by_link.get(link) if link else None
+      when = when or (by_name.get(name) if all(name) else None)
+      if when:
+          found[i] = f"on {when.day} {when:%b %Y}"
+      elif (link and link in seen_links) or (all(name) and name in seen_names):
+          found[i] = "earlier in this run"
+      seen_links.add(link)
+      seen_names.add(name)
+  return found
+
+
+def _save_run(state: State, results: list[dict], started_at) -> None:
+  """Keeps a record of the run for the owner's stats (models.AgentRun). Never fails the run."""
+  import tools.auto_apply_agent as agent_mod
+  from database import SessionLocal, utcnow
+  from models import AgentRun
+
+  ending = next((r.get("stop_reason") or r["final_status"] for r in results
+                 if r.get("final_status") in agent_mod.RUN_ENDING or r.get("stop_reason")), "completed")
+  if results and all(r.get("final_status") == "error" for r in results):
+      ending = "error"
+  try:
+      with SessionLocal() as db:
+          db.add(AgentRun(
+              user_id=vector_store.to_user_id(state.get("user_id", "")),
+              session_id=state.get("session_id"),
+              started_at=started_at,
+              finished_at=utcnow(),
+              model=config.VISION_MODEL,
+              prompt_version=agent_mod.PROMPT_VERSION,
+              stop_reason=ending,
+              model_calls=sum(int(r.get("model_calls") or 0) for r in results),
+              jobs=[{"title": r["job"].get("title"), "company": r["job"].get("company"), "link": r["job"].get("link"),
+                     "final_status": r.get("final_status"), "steps": r.get("steps_taken", 0),
+                     "model_calls": r.get("model_calls", 0), "seconds": r.get("seconds", 0)} for r in results],
+          ))
+          db.commit()
+  except Exception as e:
+      print(f"Couldn't save the run record: {e}")
+
+
+def _apply_summary(results: list[dict]) -> str:
+  """What the user reads in the chat: how many went in, and every job that was skipped and why."""
+  def names(rs):
+      return "; ".join(f"{r['job'].get('title', 'Unknown')} at {r['job'].get('company', 'Unknown')}" for r in rs)
+
+  submitted = [r for r in results if r.get("final_status") == "submitted"]
+  lines = [f"Auto-apply finished: {len(submitted)} of {len(results)} applications submitted."]
+  dupes = [r for r in results if r.get("final_status") == "already_applied"]
+  if dupes:
+      lines.append("Skipped, already applied: " + "; ".join(
+          f"{r['job'].get('title', 'Unknown')} at {r['job'].get('company', 'Unknown')} ({r.get('applied_when', 'before')})"
+          for r in dupes) + ".")
+  over = [r for r in results if r.get("final_status") == "skipped_limit"]
+  if over:
+      lines.append(f"Not applied, over the limit of {config.MAX_APPLY_JOBS_PER_RUN} per run: {names(over)}.")
+  reasons = {r.get("stop_reason") or r.get("final_status") for r in results}
+  if "stopped" in reasons:
+      lines.append("You stopped the run.")
+  if "paused_by_owner" in reasons:
+      lines.append("Auto-apply was paused by the site owner, so the run stopped.")
+  if "ai_unavailable" in reasons:
+      lines.append("The AI service stopped responding, so the run stopped. Please try again later.")
+  untouched = [r for r in results if r.get("final_status") == "not_started"]
+  if untouched:
+      lines.append(f"Not started: {names(untouched)}.")
+  return "\n".join(lines)
+
+
 def auto_apply_node(state: State):
   """Stage 4.5: Auto-Apply Agent.
 
@@ -424,65 +524,74 @@ def auto_apply_node(state: State):
   Runs in a separate thread to avoid asyncio conflicts.
   Opens a visible browser window so the user can solve CAPTCHAs if needed.
   """
+  from database import utcnow
+
   scored_jobs = state.get("scored_jobs", [])
   structured_profile = state.get("structured_profile", {})
   user_id = state.get("user_id", "anonymous")
-  
+
   if not scored_jobs:
       print("Auto-Apply: No jobs to apply to.")
       return {
           "messages": [("system", "No jobs available for auto-apply.")],
           "application_results": [],
       }
-  
+  started_at = utcnow()
+
+  # Never apply to the same job twice: skip ones already applied to (and repeats in this batch).
+  dupes = _already_applied(user_id, scored_jobs)
+  results: list[dict] = [{"job": j, "success": False, "final_status": "already_applied", "steps_taken": 0,
+                          "applied_when": dupes[i], "action_log": [f"Already applied {dupes[i]}; skipped"]}
+                         for i, j in enumerate(scored_jobs) if i in dupes]
+  scored_jobs = [j for i, j in enumerate(scored_jobs) if i not in dupes]
+
   # The public build caps how many applications one run submits.
   skipped = []
   if config.IS_PRODUCTION and len(scored_jobs) > config.MAX_APPLY_JOBS_PER_RUN:
       skipped = scored_jobs[config.MAX_APPLY_JOBS_PER_RUN:]
       scored_jobs = scored_jobs[:config.MAX_APPLY_JOBS_PER_RUN]
 
-  # The user's CV as a local file the browser can upload (downloaded first if it's in a bucket)
-  cv_filepath = _local_cv_path(user_id) or ""
-  
-  print(f"Auto-Apply: Starting for {len(scored_jobs)} job(s)...")
-  if cv_filepath:
-      print(f"Auto-Apply: Using CV at {cv_filepath}")
-  else:
-      print("Auto-Apply: No CV file found, will skip file upload fields.")
-  
-  # Run the auto-apply agent in a thread to avoid asyncio conflicts
-  from concurrent.futures import ThreadPoolExecutor
+  applied: list[dict] = []
+  if scored_jobs:
+      # The user's CV as a local file the browser can upload (downloaded first if it's in a bucket)
+      cv_filepath = _local_cv_path(user_id) or ""
+      print(f"Auto-Apply: Starting for {len(scored_jobs)} job(s)...")
+      if not cv_filepath:
+          print("Auto-Apply: No CV file found, will skip file upload fields.")
 
-  from tools.auto_apply_agent import auto_apply_to_jobs
-  
-  def run_apply():
-      return auto_apply_to_jobs(
-          jobs=scored_jobs,
-          user_profile=structured_profile,
-          cv_filepath=cv_filepath,
-          user_key=user_id,  # the user's own browser profile and job-board sign-ins
-      )
-  
-  with ThreadPoolExecutor(max_workers=1) as executor:
-      future = executor.submit(run_apply)
-      try:
-          results = future.result(timeout=600)  # 10 min max for all jobs
-      except Exception as e:
-          print(f"Auto-Apply thread error: {e}")
-          # The browser couldn't start (e.g. all virtual screens busy): every job failed.
-          results = [{"job": j, "success": False, "final_status": "error", "steps_taken": 0,
-                      "action_log": [f"Auto-apply couldn't start: {e}"]} for j in scored_jobs]
+      # Run the auto-apply agent in a thread to avoid asyncio conflicts
+      from concurrent.futures import ThreadPoolExecutor
+
+      from tools.auto_apply_agent import auto_apply_to_jobs
+
+      def run_apply():
+          return auto_apply_to_jobs(
+              jobs=scored_jobs,
+              user_profile=structured_profile,
+              cv_filepath=cv_filepath,
+              user_key=user_id,  # the user's own browser profile and job-board sign-ins
+          )
+
+      with ThreadPoolExecutor(max_workers=1) as executor:
+          future = executor.submit(run_apply)
+          try:
+              applied = future.result(timeout=600)  # 10 min max for all jobs
+          except Exception as e:
+              print(f"Auto-Apply thread error: {e}")
+              # The browser couldn't start (e.g. all virtual screens busy): every job failed.
+              applied = [{"job": j, "success": False, "final_status": "error", "steps_taken": 0,
+                          "action_log": [f"Auto-apply couldn't start: {e}"]} for j in scored_jobs]
+  results += applied
   results += [{"job": j, "success": False, "final_status": "skipped_limit", "steps_taken": 0,
                "action_log": [f"Over the limit of {config.MAX_APPLY_JOBS_PER_RUN} applications per run"]}
               for j in skipped]
-  
-  # Summarize results
-  success_count = sum(1 for r in results if r.get("success"))
-  total = len(results)
-  
-  summary = f"Auto-Apply completed: {success_count}/{total} applications submitted successfully."
+
+  if applied:
+      _save_run(state, applied, started_at)
+
+  summary = _apply_summary(results)
   print(summary)
-  
+
   # Build clean results for state
   clean_results = []
   for r in results:
@@ -496,12 +605,13 @@ def auto_apply_node(state: State):
           "link": job.get("link", ""),
           "success": r.get("success", False),
           "final_status": r.get("final_status", "error"),
+          "stop_reason": r.get("stop_reason"),
           "steps_taken": r.get("steps_taken", 0),
           "action_log": r.get("action_log", []),
       })
-  
+
   return {
-      "messages": [("system", summary)],
+      "messages": [AIMessage(content=summary)],
       "application_results": clean_results,
   }
 

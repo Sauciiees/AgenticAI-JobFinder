@@ -77,6 +77,8 @@ class Application(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True)
     job_title: Mapped[str | None] = mapped_column(String, nullable=True)
     company: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The job's own link, so the agent never applies to the same job twice.
+    job_link: Mapped[str | None] = mapped_column(String, nullable=True)
     logo_url: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="Applied", nullable=True)
     assets_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -145,3 +147,23 @@ class AppSetting(Base):
     key: Mapped[str] = mapped_column(String, primary_key=True)
     value: Mapped[str] = mapped_column(Text)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class AgentRun(Base):
+    """One real auto-apply run: what happened to each job, how long it took, how many model calls
+    it made and why it ended. For the owner's stats; deleted with the user or after the retention period."""
+
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    session_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    model: Mapped[str] = mapped_column(String)
+    prompt_version: Mapped[str] = mapped_column(String)
+    # completed | stopped | paused_by_owner | ai_unavailable | error
+    stop_reason: Mapped[str] = mapped_column(String)
+    model_calls: Mapped[int] = mapped_column(Integer, default=0)
+    # [{title, company, link, final_status, steps, model_calls, seconds}]
+    jobs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)

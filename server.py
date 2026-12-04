@@ -23,6 +23,7 @@ import demo
 import limits
 import models
 import retention
+import run_control
 import tunnel
 from agent import vector_store
 from agent.graph import app as langgraph_app
@@ -222,6 +223,8 @@ async def frontend_config():
         "browser_view": config.ENABLE_BROWSER_AUTOMATION and config.VIRTUAL_SCREENS,
         # Guests get the dry run; signing in to job boards needs a registered account.
         "automation_needs_account": config.ENABLE_BROWSER_AUTOMATION and config.IS_PRODUCTION,
+        # The owner's off switch: real auto-apply is paused for everyone (the dry run runs instead).
+        "automation_paused": config.ENABLE_BROWSER_AUTOMATION and run_control.switch_applies() and run_control.paused(fresh=False),
         "turnstile_site_key": config.TURNSTILE_SITE_KEY or None,
         "sentry_dsn": config.SENTRY_FRONTEND_DSN or None,
         "environment": config.APP_ENV,
@@ -491,7 +494,13 @@ _STATUS_BY_RESULT = {
     "captcha_timeout": "Requires Manual Intervention",
     "login_required": "Sign-in needed",
     "skipped_limit": "Not applied (run limit)",
+    "stopped": "Stopped by you",
+    "paused_by_owner": "Not applied (auto-apply paused)",
+    "ai_unavailable": "Not applied (AI unavailable)",
+    "not_started": "Not applied (run stopped)",
 }
+# Repeats of a job already applied to aren't logged again (the chat says they were skipped).
+_NOT_LOGGED = {"already_applied"}
 
 
 def _application_status(final_status: str) -> str:
@@ -522,10 +531,13 @@ def _log_applications(db: Session, user_id: int, req: ResumeSessionRequest, fina
     if req.jobs:
         for j in req.jobs:
             r = result_map.get(f"{j.get('title')}_{j.get('company')}", {})
+            if r.get("final_status") in _NOT_LOGGED:
+                continue
             db.add(models.Application(
                 user_id=user_id,
                 job_title=j.get("title", "Unknown"),
                 company=j.get("company", "Unknown"),
+                job_link=(j.get("link") or "")[:2000] or None,
                 logo_url=j.get("logo_url", ""),
                 status=_application_status(r.get("final_status", "Applied")),
                 assets_preview=assets_preview,
@@ -543,13 +555,16 @@ def _log_applications(db: Session, user_id: int, req: ResumeSessionRequest, fina
 
 
 def _real_apply_allowed(user: models.User) -> bool:
-    """Real auto-apply needs the browser build; on the public site it's for registered accounts only."""
-    return config.ENABLE_BROWSER_AUTOMATION and not (config.IS_PRODUCTION and user.is_guest)
+    """Real auto-apply needs the browser build; on the public site it's for registered accounts only,
+    and off for everyone while the owner has paused it (run_control)."""
+    if not config.ENABLE_BROWSER_AUTOMATION or (config.IS_PRODUCTION and user.is_guest):
+        return False
+    return not (run_control.switch_applies() and run_control.paused(fresh=False))
 
 
 def _run_resume(req: ResumeSessionRequest, user_id: int, real_apply: bool) -> dict:
     run_config: RunnableConfig = {"configurable": {"thread_id": req.session_id}}
-    command: Command = Command(resume=req.feedback, update={"real_apply": real_apply})
+    command: Command = Command(resume=req.feedback, update={"real_apply": real_apply, "session_id": req.session_id})
     for _event in langgraph_app.stream(command, run_config, stream_mode="values"):
         pass
     final_state = langgraph_app.get_state(run_config).values
@@ -557,7 +572,9 @@ def _run_resume(req: ResumeSessionRequest, user_id: int, real_apply: bool) -> di
     with SessionLocal() as db:
         _log_applications(db, user_id, req, final_state)
     results = final_state.get("application_results", []) or []
-    return {"submitted": sum(1 for r in results if r.get("final_status") == "submitted"), "total": len(results)}
+    return {"submitted": sum(1 for r in results if r.get("final_status") == "submitted"), "total": len(results),
+            "already_applied": sum(1 for r in results if r.get("final_status") == "already_applied"),
+            "stopped": next((r.get("stop_reason") for r in results if r.get("stop_reason")), None)}
 
 
 def _apply_task_key(user_id: int, session_id: str) -> str:
@@ -613,6 +630,15 @@ def resume_job_search(
     except Exception:
         db.rollback()
         raise _server_error("RESUME") from None
+
+
+@app.post("/api/job-finder/apply-stop")
+def apply_stop(current_user: models.User = Depends(get_current_user)):
+    """The user's Stop button: their auto-apply run stops after its current step. Jobs it already
+    submitted stay logged; the rest are marked "not applied"."""
+    if not run_control.request_stop(f"user_{current_user.id}"):
+        raise HTTPException(status_code=404, detail="No auto-apply run of yours is going.")
+    return {"status": "stopping"}
 
 
 @app.get("/api/job-finder/apply-status/{session_id}")
@@ -676,12 +702,42 @@ async def signup(user: UserAuthRequest, request: Request, db: Session = Depends(
     return {"message": "User created successfully. You can now log in."}
 
 
+def _is_owner(u: models.User) -> bool:
+    return not u.is_guest and (u.username or "").lower() in config.OWNER_USERNAMES
+
+
+def _require_owner(user: models.User) -> None:
+    if not _is_owner(user):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+
+class AutoApplySwitch(BaseModel):
+    paused: bool
+
+
+@app.get("/api/admin/auto-apply")
+def get_auto_apply_switch(current_user: models.User = Depends(get_current_user)):
+    """The owner's off switch for real auto-apply on the public site."""
+    _require_owner(current_user)
+    return {"paused": run_control.paused(), "applies": run_control.switch_applies()}
+
+
+@app.put("/api/admin/auto-apply")
+def set_auto_apply_switch(req: AutoApplySwitch, current_user: models.User = Depends(get_current_user)):
+    """Pauses (or resumes) real auto-apply for everyone, without a redeploy. Runs already going
+    stop at their next step; until it's resumed the public site gives everyone the dry run."""
+    _require_owner(current_user)
+    run_control.set_paused(req.paused)
+    return {"paused": req.paused, "applies": run_control.switch_applies()}
+
+
 def _user_payload(u: models.User) -> dict:
     """What the browser may know about the signed-in user (never the password hash or the token)."""
     return {
         "user_id": u.id,
         "username": u.username,
         "is_guest": bool(u.is_guest),
+        "is_owner": _is_owner(u),
         "cv_filename": u.cv_filename,
         "full_name": u.full_name,
         "email": u.email,

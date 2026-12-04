@@ -22,6 +22,7 @@ const AUTOMATION_PATHS = [
   "/api/browser-view",
   "/api/job-finder/resume",
   "/api/job-finder/apply-status",
+  "/api/job-finder/apply-stop",
 ];
 const isAutomationPath = (p) => AUTOMATION_PATHS.some((a) => p === a || p.startsWith(`${a}/`));
 

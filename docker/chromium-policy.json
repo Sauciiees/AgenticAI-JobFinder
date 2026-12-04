@@ -1,5 +1,5 @@
 {
-  "URLBlocklist": ["file://*", "chrome://*", "chrome-untrusted://*", "devtools://*", "view-source:*", "javascript://*"],
+  "URLBlocklist": ["file://*", "chrome://*", "chrome-untrusted://*", "devtools://*", "view-source:*", "javascript://*", "mailto:*", "tel:*", "sms:*", "intent:*", "market:*"],
   "URLAllowlist": ["chrome://new-tab-page", "chrome://newtab"],
   "DownloadRestrictions": 3,
   "PrintingEnabled": false,

@@ -134,7 +134,7 @@ def test_real_auto_apply_runs_in_background(client, make_user, fake_agent, publi
     assert res.status_code == 200 and res.json()["status"] == "running"
     body = _wait(client, f"/api/job-finder/apply-status/{sid}", headers)
     assert body["state"] == "done", body
-    assert body["result"] == {"submitted": 2, "total": 2}
+    assert body["result"] == {"submitted": 2, "total": 2, "already_applied": 0, "stopped": None}
     assert applied["jobs"] == ["Data Analyst", "BI Analyst"]
     apps = client.get("/api/applications", headers=headers).json()
     assert sum(a["status"] == "Applied" for a in apps) == 2

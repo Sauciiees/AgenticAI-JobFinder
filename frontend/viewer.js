@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const statusEl = $("viewer-status");
 const purposeEl = $("viewer-purpose");
 const doneBtn = $("viewer-done");
+const stopBtn = $("viewer-stop");
 const screenEl = $("viewer-screen");
 
 let RFB = null;
@@ -59,6 +60,9 @@ async function watch() {
     board = s.sign_in_board;
     doneBtn.hidden = !board;
     doneBtn.disabled = false;
+    stopBtn.hidden = !(s.active && s.purpose === "Applying to jobs");
+    stopBtn.disabled = false;
+    stopBtn.textContent = "Stop applying";
     if (s.active) {
       purposeEl.textContent = s.purpose || "Your browser";
       document.title = `${s.purpose || "Your browser"} · Job Finder`;
@@ -87,6 +91,21 @@ doneBtn.addEventListener("click", async () => {
       method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": readCookie("jf_csrf") },
     });
   } catch { /* the window closes on its own after 15 minutes */ }
+});
+
+// The Stop button: the agent finishes its current step, then stops (jobs already submitted stay logged).
+stopBtn.addEventListener("click", async () => {
+  stopBtn.disabled = true;
+  stopBtn.textContent = "Stopping after this step…";
+  try {
+    const res = await fetch("/api/job-finder/apply-stop", {
+      method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": readCookie("jf_csrf") },
+    });
+    if (!res.ok) { stopBtn.textContent = "Nothing to stop"; }
+  } catch {
+    stopBtn.disabled = false;
+    stopBtn.textContent = "Stop applying";
+  }
 });
 
 watch();
