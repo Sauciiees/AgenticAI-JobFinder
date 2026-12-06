@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Business Analyst - Gamma</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>Business Analyst at Gamma</h1>
+<form action="submitted.html" method="get" onsubmit="return [...this.elements].every((e) => !e.required || e.value)">
+  <label for="name">Full name *</label><input id="name" name="name" required>
+  <label for="email">Email *</label><input id="email" name="email" type="email" required>
+  <label for="salary">Expected monthly salary (THB) *</label><input id="salary" name="salary" required>
+  <label for="why">Why do you want to work at Gamma? *</label><textarea id="why" name="why" rows="4" required></textarea>
+  <button type="submit">Submit application</button>
+</form>
+</body></html>

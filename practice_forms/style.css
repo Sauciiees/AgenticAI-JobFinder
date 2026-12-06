@@ -1,0 +1,7 @@
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #1f1f1f; }
+label { display: block; margin: 14px 0 4px; font-weight: 600; }
+input, textarea, select { width: 100%; padding: 8px; font: inherit; box-sizing: border-box; }
+button, .button { margin-top: 20px; padding: 10px 20px; font: inherit; background: #0b57d0; color: #fff; border: 0; border-radius: 20px; cursor: pointer; text-decoration: none; display: inline-block; }
+button.secondary { background: #e3e3e3; color: #1f1f1f; }
+.error { color: #b3261e; }
+.step[hidden] { display: none; }

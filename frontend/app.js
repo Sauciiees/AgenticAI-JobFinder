@@ -173,6 +173,10 @@
     { value: "qdr:m", label: "Past month" },
   ];
   const STATUS_OPTIONS = ["Applied", "Interviewed", "Pending", "Rejected", "Offer"];
+  // Outcomes of real auto-apply that can be run again (kept in step with RETRYABLE in server.py).
+  const RETRYABLE = new Set(["Needs your input", "Unconfirmed", "Skipped by you", "Not applied (run stopped)",
+    "Not applied (AI unavailable)", "Not applied (auto-apply paused)", "Not applied (run limit)", "Sign-in needed",
+    "Stopped by you", "Failed (stuck)", "Failed (error)", "Failed (max_steps_reached)"]);
 
   const state = {
     username: null,
@@ -882,7 +886,11 @@
         ? h("button", { class: "btn btn-text-only", type: "button", disabled: state.stopping, onclick: stopApply },
           icon("stop_circle"), state.stopping ? "Stopping after this step…" : "Stop")
         : null;
-      thread.append(h("div", { class: "thinking", role: "status" }, logoMark(), h("span", { class: "thinking-text" }, state.busy), watch, stop));
+      thread.append(h("div", { class: "thinking", role: "status" }, logoMark(),
+        h("span", { class: "thinking-col" }, h("span", { class: "thinking-text" }, state.busy),
+          state.applying ? h("span", { class: "thinking-sub", id: "apply-progress" }, state.progressText || "") : null),
+        watch, stop));
+      if (state.applying && state.needsYou) thread.append(renderNeedsYou(state.needsYou));
     }
     if (state.chatError) {
       thread.append(h("div", { class: "msg msg-ai is-error" }, logoMark(),
@@ -968,6 +976,92 @@
     }, submitSelection);
   }
 
+  /** Applies a polled run status: the progress line, and the "Agent needs you" card when it changes
+   *  (redrawn only then, so a half-typed answer isn't wiped by the next poll). */
+  function followRun(task, redraw) {
+    state.progressText = task.progress || "";
+    const el = document.getElementById("apply-progress");
+    if (el) el.textContent = state.progressText;
+    const next = task.needs_you || null;
+    if ((next?.id || null) !== (state.needsYou?.id || null)) {
+      state.needsYou = next;
+      redraw();
+    }
+  }
+
+  function minutesLeft(seconds) {
+    const m = Math.max(1, Math.round((seconds || 0) / 60));
+    return `${m} ${m === 1 ? "minute" : "minutes"}`;
+  }
+
+  /** The "Agent needs you" card: a question, the review before submitting, or a CAPTCHA. */
+  function renderNeedsYou(req) {
+    const where = [req.job?.title, req.job?.company].filter(Boolean).join(" at ");
+    const status = h("p", { class: "hint", role: "status" });
+    const buttons = [];
+    const send = async (action, answer, btn) => {
+      buttons.forEach((b) => { b.disabled = true; });
+      status.textContent = action === "write" ? "Writing your answer…" : "Sending…";
+      try {
+        await api("POST", "/api/job-finder/needs-you", { id: req.id, action, answer });
+        status.textContent = action === "submit" ? "Submitting…" : action === "skip" ? "Skipping this job…" : "Thanks. The agent is carrying on.";
+      } catch (e) {
+        status.textContent = e.message;
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    };
+    const btn = (label, cls, action, getAnswer) => {
+      const b = h("button", { class: `btn ${cls}`, type: "button" }, label);
+      b.addEventListener("click", () => send(action, getAnswer ? getAnswer() : null, b));
+      buttons.push(b);
+      return b;
+    };
+    let body;
+    if (req.kind === "question") {
+      const writing = req.question_kind === "writing";
+      const input = h(writing ? "textarea" : "input", { id: `ny-${req.id}`, rows: writing ? "5" : null, autocomplete: "off" });
+      const answerBtn = btn("Answer", "btn-primary", "answer", () => input.value);
+      input.addEventListener("keydown", (e) => { if (!writing && e.key === "Enter") { e.preventDefault(); answerBtn.click(); } });
+      body = [
+        h("label", { class: "ny-q", for: `ny-${req.id}` }, req.question),
+        input,
+        h("p", { class: "hint" }, writing
+          ? "Answer it yourself, or let the agent write it from your profile and this job ad. Either way it's saved for this company in Profile → Application answers."
+          : "The agent never guesses facts like this. Your answer is saved in Profile → Application answers for next time."),
+        h("div", { class: "block-actions" }, h("span", { class: "gap" }),
+          btn("Skip this job", "btn-text-only", "skip"),
+          writing ? btn("Write it for me", "btn-outline", "write") : null,
+          answerBtn),
+      ];
+      setTimeout(() => input.focus({ preventScroll: true }), 0);
+    } else if (req.kind === "review") {
+      body = [
+        h("p", null, "Everything is filled in. Check it, then submit. Nothing is sent until you do."),
+        req.screenshot ? h("img", { class: "ny-shot", src: req.screenshot, alt: `The filled-in application for ${where}` }) : null,
+        req.answers?.length ? h("dl", { class: "ny-answers" }, req.answers.flatMap((a) => [
+          h("dt", null, a.label, a.ai_written ? h("span", { class: "chip-ai", title: "Only you see this label. The employer just sees your answer." }, "AI-written") : null),
+          h("dd", null, a.value)])) : null,
+        h("div", { class: "block-actions" }, h("span", { class: "gap" }),
+          btn("Don't submit", "btn-text-only", "skip"),
+          btn("Submit application", "btn-primary", "submit")),
+      ];
+    } else {
+      body = [
+        h("p", null, req.message || "Solve the CAPTCHA in your browser window, then press Continue."),
+        h("div", { class: "block-actions" },
+          state.viewerUrl ? h("a", { class: "btn btn-outline", href: state.viewerUrl, target: "jobfinder-browser", rel: "noopener" }, "Open the browser") : null,
+          h("span", { class: "gap" }),
+          btn("Skip this job", "btn-text-only", "skip"),
+          btn("Continue", "btn-primary", "continue")),
+      ];
+    }
+    return h("section", { class: "block needs-you", "aria-labelledby": `ny-title-${req.id}` },
+      h("div", { class: "block-head" },
+        h("h2", { id: `ny-title-${req.id}` }, icon("front_hand"), "Agent needs you"),
+        h("p", null, `${where}. If nobody answers within ${minutesLeft(req.seconds_left)}, this job is skipped and marked "Needs your input" so you can retry it later.`)),
+      ...body, status);
+  }
+
   /** The Stop button: the agent finishes its current step, then stops. */
   async function stopApply() {
     state.stopping = true;
@@ -1003,10 +1097,13 @@
               const task = await api("GET", `/api/job-finder/apply-status/${encodeURIComponent(chatId)}`);
               if (task.state === "error") throw new ApiError(task.error || "Auto-apply stopped unexpectedly.", 500);
               if (task.state !== "running") { outcome = task.result; break; }
+              followRun(task, () => renderChat({ keepScroll: true }));
             }
           } finally {
             state.applying = false;
             state.stopping = false;
+            state.needsYou = null;
+            state.progressText = "";
           }
         }
       } catch (e) {
@@ -1128,10 +1225,51 @@
     v.replaceChildren(h("div", { class: "page" },
       h("header", { class: "page-head" }, h("div", null, h("h1", null, "Profile"), h("p", null, "Your agents use this to choose, score and tailor applications."))),
       renderProgress(p),
-      h("div", { class: "settings" }, renderCvSection(p), canAutomate() ? renderBoardsSection() : renderLockedBoardsSection()),
+      h("div", { class: "settings" }, renderCvSection(p), canAutomate() ? renderBoardsSection() : renderLockedBoardsSection(),
+        state.me?.is_guest ? null : renderAnswersSection()),
       form,
       state.me?.is_owner ? h("div", { class: "settings" }, renderOwnerSection()) : null,
       h("div", { class: "settings" }, renderDangerSection())));
+  }
+
+  /** Answers the agent saved from you (expected salary, "why us" texts), to view, edit or delete. */
+  function renderAnswersSection() {
+    const list = h("ul", { class: "answers" }, h("li", null, h("span", { class: "skeleton", style: "width:50%;height:16px" })));
+    const draw = (rows) => {
+      if (!rows.length) {
+        list.replaceChildren(h("li", { class: "hint" }, "None yet. When the agent needs something that isn't in your profile, it asks you, and your answer is kept here."));
+        return;
+      }
+      list.replaceChildren(...rows.map((r) => {
+        const area = h("textarea", { rows: r.kind === "writing" ? "4" : "1", "aria-label": `Answer to: ${r.question}` }, r.answer);
+        area.value = r.answer;
+        const save = h("button", { class: "btn btn-outline btn-sm", type: "button", disabled: true }, "Save");
+        area.addEventListener("input", () => { save.disabled = area.value.trim() === r.answer; });
+        save.addEventListener("click", async () => {
+          save.disabled = true;
+          try { await api("PUT", `/api/answers/${r.id}`, { answer: area.value }); r.answer = area.value.trim(); r.ai_written = false; toast("Answer saved"); load(); }
+          catch (e) { toast(e.message); save.disabled = false; }
+        });
+        const del = h("button", { class: "icon-btn", type: "button", "aria-label": `Delete the answer to: ${r.question}` }, icon("delete"));
+        del.addEventListener("click", async () => {
+          try { await api("DELETE", `/api/answers/${r.id}`); toast("Answer deleted"); load(); } catch (e) { toast(e.message); }
+        });
+        return h("li", { class: "answer" },
+          h("div", { class: "answer-head" },
+            h("span", { class: "answer-q" }, r.question),
+            r.company ? h("span", { class: "chip" }, `Only for ${r.company}`) : null,
+            r.ai_written ? h("span", { class: "chip-ai", title: "Only you see this label." }, "AI-written") : null,
+            h("span", { class: "gap" }), del),
+          area, h("div", { class: "answer-actions" }, save));
+      }));
+    };
+    const load = () => api("GET", "/api/answers").then(draw).catch((e) => list.replaceChildren(h("li", { class: "hint" }, e.message)));
+    load();
+    return h("section", { class: "setting", "aria-labelledby": "sec-answers" },
+      h("div", { class: "setting-label" },
+        h("h2", { id: "sec-answers" }, "Application answers"),
+        h("p", null, "What you told the agent while it applied. It reuses these instead of asking again, and never makes facts up. Deleted with your account.")),
+      h("div", { class: "setting-panel" }, list));
   }
 
   /** Only for the site owner: the off switch for real auto-apply on the public site. */
@@ -1377,7 +1515,7 @@
     const v = String(s || "").toLowerCase();
     if (v === "offer") return "positive";
     if (v === "interviewed") return "info";
-    if (v === "pending" || v.includes("manual") || v.includes("sign-in")) return "warning";
+    if (v === "pending" || v.includes("manual") || v.includes("sign-in") || v.includes("needs your input") || v === "unconfirmed") return "warning";
     if (v === "rejected" || v.startsWith("failed")) return "negative";
     return "neutral";
   }
@@ -1477,6 +1615,64 @@
       toggle.setAttribute("aria-expanded", String(open));
     });
 
+    // The agent's step log and screenshots (real auto-apply), loaded when opened.
+    const logId = `log-${a.id}`;
+    const logBox = h("div", { class: "app-log", id: logId, hidden: true });
+    const logBtn = a.has_log ? h("button", {
+      class: "icon-btn", type: "button", "aria-expanded": "false", "aria-controls": logId,
+      "aria-label": `Show what the agent did on ${a.job_title}`, title: "What the agent did",
+    }, icon("list_alt")) : null;
+    logBtn?.addEventListener("click", async () => {
+      const open = logBox.hidden;
+      logBox.hidden = !open;
+      logBtn.setAttribute("aria-expanded", String(open));
+      if (!open || logBox.dataset.loaded) return;
+      logBox.replaceChildren(h("span", { class: "skeleton", style: "width:60%;height:14px" }));
+      try {
+        const d = await api("GET", `/api/applications/${a.id}/log`);
+        logBox.dataset.loaded = "1";
+        logBox.replaceChildren(...[
+          d.screenshots.length ? h("div", { class: "app-shots" }, d.screenshots.map((sh) => h("figure", null,
+            h("a", { href: `/api/applications/${a.id}/screenshots/${sh.n}`, target: "_blank", rel: "noopener" },
+              h("img", { src: `/api/applications/${a.id}/screenshots/${sh.n}`, alt: `${sh.label}: ${a.job_title}`, loading: "lazy" })),
+            h("figcaption", null, sh.label)))) : null,
+          h("ol", { class: "app-steps" }, d.log.map((line) => h("li", null, line))),
+          h("p", { class: "hint" }, "Screenshots are deleted after 30 days.")].filter(Boolean));
+      } catch (e) { logBox.replaceChildren(h("p", { class: "hint" }, e.message)); }
+    });
+
+    const retryable = a.job_link && canAutomate() && RETRYABLE.has(a.status);
+    const retryBox = h("div", { class: "app-retry" });
+    if (a.open_questions?.length) retryBox.append(h("p", { class: "hint" }, `Needs: ${a.open_questions.join("; ")}`));
+    const retryBtn = retryable ? h("button", { class: "btn btn-outline btn-sm", type: "button" }, icon("replay"), "Retry") : null;
+    retryBtn?.addEventListener("click", async () => {
+      retryBtn.disabled = true;
+      const note = h("p", { class: "hint", role: "status" }, "Applying in your browser window…");
+      retryBox.replaceChildren(note);
+      try {
+        await api("POST", `/api/applications/${a.id}/retry`);
+        let shown = null;
+        for (;;) {
+          await sleep(3000);
+          const t = await api("GET", `/api/applications/${a.id}/retry`);
+          if (t.state === "error") throw new ApiError(t.error || "The retry stopped unexpectedly.", 500);
+          if (t.state !== "running") { toast(t.result?.status ? `${a.job_title}: ${t.result.status}` : "Done"); break; }
+          note.textContent = t.progress || "Applying in your browser window…";
+          if ((t.needs_you?.id || null) !== (shown?.id || null)) {
+            shown = t.needs_you || null;
+            retryBox.querySelector(".needs-you")?.remove();
+            if (shown) retryBox.append(renderNeedsYou(shown));
+          }
+        }
+        renderApplications();
+      } catch (e) {
+        if (e.status === 409 && e.detail?.boards) { toast(e.message); location.hash = "#/profile"; return; }
+        retryBox.replaceChildren(h("p", { class: "hint" }, e.message));
+        retryBtn.disabled = false;
+      }
+    });
+    if (retryBtn) retryBox.append(retryBtn);
+
     const del = h("button", { class: "icon-btn", type: "button", "aria-label": `Delete ${a.job_title} at ${a.company}` }, icon("delete"));
     del.addEventListener("click", async () => {
       const ok = await confirmDialog("Delete application?", `${a.job_title} at ${a.company} will be removed from your tracker. This doesn't withdraw it from the employer.`);
@@ -1496,8 +1692,9 @@
           h("span", { class: "app-title", title: a.job_title }, a.job_title),
           h("span", { class: "app-meta" }, [a.company, formatDate(a.timestamp)].filter(Boolean).join(" · "))),
         h("div", { class: "app-status" }, select, icon("expand_more")),
-        h("div", { class: "app-actions" }, toggle, del)),
-      assets);
+        h("div", { class: "app-actions" }, logBtn, toggle, del)),
+      retryBox.childNodes.length ? retryBox : null,
+      assets, logBox);
   }
 
   // ============================================================

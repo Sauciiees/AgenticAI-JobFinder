@@ -1,4 +1,5 @@
-"""Stopping auto-apply: the user's own Stop button, and the owner's off switch for everyone.
+"""Controlling a running auto-apply: the user's Stop button, the owner's off switch for everyone,
+and the "Agent needs you" card (the agent waiting for the user's answer, review or CAPTCHA).
 
 - Stop: the web app asks to stop a user's run. The agent finishes its current step, then stops;
   jobs it already submitted stay logged and the rest are marked "not applied".
@@ -9,8 +10,11 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
+from dataclasses import dataclass, field
+from typing import Any
 
 import config
 
@@ -41,6 +45,10 @@ def request_stop(user_key: str) -> bool:
 def end(user_key: str) -> None:
     with _guard:
         _stops.pop(user_key, None)
+        _progress.pop(user_key, None)
+        request = _requests.pop(user_key, None)
+    if request:
+        request.event.set()
 
 
 def stop_reason(user_key: str) -> str:
@@ -93,3 +101,74 @@ def set_paused(value: bool) -> None:
             row.updated_at = utcnow()
         db.commit()
     _paused_cache = (time.monotonic(), value)  # runs going on this server see it at their next step
+
+
+# --- progress and the "Agent needs you" card ----------------------------------------------------
+
+_progress: dict[str, str] = {}
+
+
+def set_progress(user_key: str, text: str) -> None:
+    with _guard:
+        _progress[user_key] = text[:200]
+
+
+def progress(user_key: str) -> str:
+    with _guard:
+        return _progress.get(user_key, "")
+
+
+@dataclass
+class Request:
+    """One thing the agent needs from the user: kind is "question", "review" or "captcha"."""
+    kind: str
+    job: dict[str, Any]
+    payload: dict[str, Any]
+    deadline: float
+    id: str = field(default_factory=lambda: secrets.token_urlsafe(8))
+    response: dict[str, Any] | None = None
+    event: threading.Event = field(default_factory=threading.Event)
+
+    def public(self) -> dict[str, Any]:
+        return {"id": self.id, "kind": self.kind, "job": self.job, **self.payload,
+                "seconds_left": max(0, round(self.deadline - time.time()))}
+
+
+_requests: dict[str, Request] = {}
+
+
+def ask(user_key: str, kind: str, job: dict, payload: dict, timeout: float) -> dict[str, Any] | None:
+    """Shows the card and waits for the user. Returns their response, {"action": "stop"} when the run
+    is being stopped, or None when nobody answered in time."""
+    request = Request(kind=kind, job={"title": job.get("title"), "company": job.get("company")},
+                      payload=payload, deadline=time.time() + timeout)
+    with _guard:
+        _requests[user_key] = request
+    try:
+        while not request.event.wait(0.5):
+            if stop_reason(user_key):
+                return {"action": "stop"}
+            if time.time() >= request.deadline:
+                return None
+        return request.response
+    finally:
+        with _guard:
+            if _requests.get(user_key) is request:
+                del _requests[user_key]
+
+
+def pending(user_key: str) -> dict[str, Any] | None:
+    with _guard:
+        request = _requests.get(user_key)
+    return request.public() if request else None
+
+
+def respond(user_key: str, request_id: str, response: dict[str, Any]) -> bool:
+    """The user's answer to the card. False when that card is no longer waiting."""
+    with _guard:
+        request = _requests.get(user_key)
+    if request is None or request.id != request_id or request.event.is_set():
+        return False
+    request.response = response
+    request.event.set()
+    return True

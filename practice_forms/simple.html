@@ -1,0 +1,15 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Data Analyst - Acme</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>Apply: Data Analyst at Acme</h1>
+<form action="submitted.html" method="get" onsubmit="return check(this)">
+  <label for="name">Full name *</label><input id="name" name="name" required>
+  <label for="email">Email *</label><input id="email" name="email" type="email" required>
+  <label for="phone">Phone *</label><input id="phone" name="phone" required>
+  <label for="cv">Resume / CV *</label><input id="cv" name="cv" type="file" required>
+  <p class="error" id="err"></p>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+function check(f) { const bad = [...f.elements].filter((e) => e.required && !e.value); document.getElementById("err").textContent = bad.length ? "Please fill: " + bad.map((e) => e.labels[0].innerText).join(", ") : ""; return !bad.length; }
+</script>
+</body></html>

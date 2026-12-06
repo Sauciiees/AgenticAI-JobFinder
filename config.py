@@ -115,3 +115,12 @@ VISION_MODEL = os.getenv("VISION_MODEL", "gemini-3.1-flash-lite")
 # Accounts (usernames, comma-separated) that may use the owner's controls: the off switch for real
 # auto-apply on the public site, and the run stats.
 OWNER_USERNAMES = {u.strip().lower() for u in os.getenv("OWNER_USERNAMES", "").split(",") if u.strip()}
+
+# Auto-apply harness.
+# Pause before the final submit so the user reviews the filled form (screenshot and answers) and
+# presses Submit. Always on for the public site; off by default on your own computer.
+REVIEW_BEFORE_SUBMIT = IS_PRODUCTION or _bool("REVIEW_BEFORE_SUBMIT", False)
+# How long the agent waits for the user's answer, review or CAPTCHA before skipping that job.
+NEEDS_YOU_TIMEOUT_S = _int("NEEDS_YOU_TIMEOUT_S", 600)
+# Run the auto-apply browser without a window (tests and CI); normally it's visible.
+APPLY_HEADLESS = _bool("APPLY_HEADLESS", False)

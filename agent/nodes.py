@@ -511,6 +511,20 @@ def _apply_summary(results: list[dict]) -> str:
       lines.append("Auto-apply was paused by the site owner, so the run stopped.")
   if "ai_unavailable" in reasons:
       lines.append("The AI service stopped responding, so the run stopped. Please try again later.")
+  waiting = [r for r in results if r.get("final_status") in ("needs_input", "captcha_timeout")]
+  for r in waiting:
+      questions = "; ".join(r.get("open_questions") or []) or "your input"
+      lines.append(f"Skipped {r['job'].get('title', 'Unknown')} at {r['job'].get('company', 'Unknown')}: it needs "
+                   f"{questions}. Open Applications and press Retry once you're ready.")
+  unsure = [r for r in results if r.get("final_status") == "unconfirmed"]
+  if unsure:
+      lines.append(f"Sent, but the site didn't clearly confirm it (check your email): {names(unsure)}.")
+  by_you = [r for r in results if r.get("final_status") == "skipped_by_user"]
+  if by_you:
+      lines.append(f"Not submitted, as you chose: {names(by_you)}.")
+  failed = [r for r in results if r.get("final_status") in ("stuck", "stuck_looping", "error", "max_steps_reached")]
+  if failed:
+      lines.append(f"The agent couldn't finish: {names(failed)}. The step log is in Applications.")
   untouched = [r for r in results if r.get("final_status") == "not_started"]
   if untouched:
       lines.append(f"Not started: {names(untouched)}.")
@@ -608,6 +622,8 @@ def auto_apply_node(state: State):
           "stop_reason": r.get("stop_reason"),
           "steps_taken": r.get("steps_taken", 0),
           "action_log": r.get("action_log", []),
+          "screenshots": r.get("screenshots", []),
+          "open_questions": r.get("open_questions", []),
       })
 
   return {

@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>ML Engineer - Beta</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<h1>ML Engineer at Beta</h1>
+<form action="submitted.html" method="get">
+  <section class="step" id="s1"><h2>Step 1 of 3: Contact</h2>
+    <label for="name">Full name *</label><input id="name" name="name" required>
+    <label for="email">Email *</label><input id="email" name="email" type="email" required>
+    <button type="button" onclick="go(1, 2)">Next</button></section>
+  <section class="step" id="s2" hidden><h2>Step 2 of 3: Documents</h2>
+    <label for="phone">Phone *</label><input id="phone" name="phone" required>
+    <label for="cv">Upload your CV *</label><input id="cv" name="cv" type="file" required>
+    <button type="button" onclick="go(2, 3)">Next</button></section>
+  <section class="step" id="s3" hidden><h2>Step 3 of 3: Review</h2>
+    <p>Check your details, then send your application.</p>
+    <button type="submit">Send application</button></section>
+  <p class="error" id="err"></p>
+</form>
+<script>
+function go(from, to) {
+  const bad = [...document.querySelectorAll(`#s${from} [required]`)].filter((e) => !e.value);
+  document.getElementById("err").textContent = bad.length ? "Please fill every required field." : "";
+  if (bad.length) return;
+  document.getElementById(`s${from}`).hidden = true; document.getElementById(`s${to}`).hidden = false;
+}
+</script>
+</body></html>

@@ -174,6 +174,17 @@ async def _verify_turnstile(token: str | None, ip: str) -> None:
         raise HTTPException(status_code=400, detail="The 'I'm human' check failed. Please try again.")
 
 
+def _structured_profile(u: models.User) -> dict:
+    """The profile the agents work from (scoring, tailoring and the application forms)."""
+    return {
+        "full_name": u.full_name, "email": u.email, "phone": u.phone,
+        "university": u.university, "degree": u.degree, "gpa": u.gpa, "graduation_year": u.graduation_year,
+        "skills": u.skills, "work_experience": u.work_experience,
+        "linkedin_url": u.linkedin_url, "github_url": u.github_url,
+        "preferred_job_titles": u.preferred_job_titles, "preferred_locations": u.preferred_locations,
+    }
+
+
 def _quotas_enforced() -> bool:
     # The owner's local build (with browser automation) isn't limited; anything public is.
     return config.IS_PRODUCTION or not config.ENABLE_BROWSER_AUTOMATION
@@ -361,18 +372,7 @@ async def start_job_search(
         # Securely inject the verified user ID into the LangGraph state
         user_id_str = f"user_{current_user.id}"
         
-        structured_profile = {
-            "full_name": current_user.full_name,
-            "email": current_user.email,
-            "university": current_user.university,
-            "degree": current_user.degree,
-            "gpa": current_user.gpa,
-            "graduation_year": current_user.graduation_year,
-            "skills": current_user.skills,
-            "work_experience": current_user.work_experience,
-            "preferred_job_titles": current_user.preferred_job_titles,
-            "preferred_locations": current_user.preferred_locations
-        }
+        structured_profile = _structured_profile(current_user)
 
         initial_state: Any = {
             "user_id": user_id_str,  
@@ -491,13 +491,16 @@ async def select_jobs(
 _STATUS_BY_RESULT = {
     "submitted": "Applied",
     "dry_run": "Dry run (not submitted)",
-    "captcha_timeout": "Requires Manual Intervention",
     "login_required": "Sign-in needed",
     "skipped_limit": "Not applied (run limit)",
     "stopped": "Stopped by you",
     "paused_by_owner": "Not applied (auto-apply paused)",
     "ai_unavailable": "Not applied (AI unavailable)",
     "not_started": "Not applied (run stopped)",
+    "unconfirmed": "Unconfirmed",
+    "needs_input": "Needs your input",
+    "captcha_timeout": "Needs your input",
+    "skipped_by_user": "Skipped by you",
 }
 # Repeats of a job already applied to aren't logged again (the chat says they were skipped).
 _NOT_LOGGED = {"already_applied"}
@@ -506,6 +509,8 @@ _NOT_LOGGED = {"already_applied"}
 def _application_status(final_status: str) -> str:
     if final_status in _STATUS_BY_RESULT:
         return _STATUS_BY_RESULT[final_status]
+    if final_status == "stuck_looping":
+        return "Failed (stuck)"
     if final_status in ("stuck", "error", "max_steps_reached", "no_url"):
         return f"Failed ({final_status})"
     return "Applied"
@@ -538,6 +543,9 @@ def _log_applications(db: Session, user_id: int, req: ResumeSessionRequest, fina
                 job_title=j.get("title", "Unknown"),
                 company=j.get("company", "Unknown"),
                 job_link=(j.get("link") or "")[:2000] or None,
+                action_log=[str(line)[:300] for line in (r.get("action_log") or [])][-80:] or None,
+                screenshots=r.get("screenshots") or None,
+                open_questions=r.get("open_questions") or None,
                 logo_url=j.get("logo_url", ""),
                 status=_application_status(r.get("final_status", "Applied")),
                 assets_preview=assets_preview,
@@ -647,7 +655,35 @@ def apply_status(session_id: str, current_user: models.User = Depends(get_curren
     task = background.get(_apply_task_key(current_user.id, session_id))
     if task is None:
         raise HTTPException(status_code=404, detail="No auto-apply run for this chat.")
-    return task.public()
+    return _with_needs_you(task.public(), current_user)
+
+
+def _with_needs_you(body: dict, user: models.User) -> dict:
+    """Adds what the agent is doing, and the "Agent needs you" card when it's waiting for the user."""
+    if body.get("state") == "running":
+        key = f"user_{user.id}"
+        body["progress"] = run_control.progress(key) or body.get("progress", "")
+        body["needs_you"] = run_control.pending(key)
+    return body
+
+
+class NeedsYouResponse(BaseModel):
+    id: str
+    action: str            # "answer" | "write" | "skip" | "submit" | "continue"
+    answer: str | None = None
+
+
+@app.post("/api/job-finder/needs-you")
+def answer_needs_you(req: NeedsYouResponse, current_user: models.User = Depends(get_current_user)):
+    """The user's reply to the "Agent needs you" card: an answer, "Write it for me", Submit or Skip."""
+    if req.action not in ("answer", "write", "skip", "submit", "continue"):
+        raise HTTPException(status_code=400, detail="Unknown reply.")
+    if req.action == "answer" and not (req.answer or "").strip():
+        raise HTTPException(status_code=400, detail="Type an answer first.")
+    reply = {"action": req.action, "answer": (req.answer or "").strip()[:4000]}
+    if not run_control.respond(f"user_{current_user.id}", req.id, reply):
+        raise HTTPException(status_code=409, detail="The agent isn't waiting for that any more.")
+    return {"status": "ok"}
 
 # (The old unauthenticated GET /api/applications/{user_id} was removed: it let anyone read any
 #  user's applications. Use the signed-in GET /api/applications below.)
@@ -906,11 +942,154 @@ async def get_user_applications(
                 "logo_url": getattr(app, "logo_url", ""),
                 "timestamp": app.timestamp.strftime("%Y-%m-%d %H:%M:%S") if app.timestamp else "",
                 "status": app.status,
-                "assets_preview": app.assets_preview
+                "assets_preview": app.assets_preview,
+                "job_link": app.job_link,
+                "has_log": bool(app.action_log),
+                "screenshots": len(app.screenshots or []),
+                "open_questions": app.open_questions or [],
             })
         return results
     except Exception:
         raise _server_error("APPLICATIONS") from None
+
+def _own_application(app_id: int, user: models.User, db: Session) -> models.Application:
+    app_row = db.query(models.Application).filter(models.Application.id == app_id,
+                                                  models.Application.user_id == user.id).first()
+    if app_row is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return app_row
+
+
+@app.get("/api/applications/{app_id}/log")
+def application_log(app_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """What the agent did on this application, step by step, and its screenshots."""
+    app_row = _own_application(app_id, current_user, db)
+    names = ["First page", "Before submitting", "At the end"]
+    shots = [{"n": i, "label": next((lbl for key, lbl in zip(("first", "review", "final"), names, strict=True)
+                                      if k.endswith(f"-{key}.jpg")), f"Screenshot {i + 1}")}
+             for i, k in enumerate(app_row.screenshots or [])]
+    return {"log": app_row.action_log or [], "screenshots": shots, "open_questions": app_row.open_questions or []}
+
+
+@app.get("/api/applications/{app_id}/screenshots/{n}")
+def application_screenshot(app_id: int, n: int, current_user: models.User = Depends(get_current_user),
+                           db: Session = Depends(get_db)):
+    keys = _own_application(app_id, current_user, db).screenshots or []
+    if not 0 <= n < len(keys):
+        raise HTTPException(status_code=404, detail="Screenshot not found")
+    data = get_storage().get(keys[n])
+    if data is None:
+        raise HTTPException(status_code=404, detail="This screenshot has expired.")
+    return Response(content=data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+
+RETRYABLE = {"Needs your input", "Unconfirmed", "Skipped by you", "Not applied (run stopped)",
+             "Not applied (AI unavailable)", "Not applied (auto-apply paused)", "Not applied (run limit)",
+             "Sign-in needed", "Stopped by you", "Failed (stuck)", "Failed (error)", "Failed (max_steps_reached)"}
+
+
+@app.post("/api/applications/{app_id}/retry")
+def retry_application(app_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Runs the agent again on one job ("Needs your input" after you've had time to answer, for one).
+    Runs in the background like any auto-apply; the web app polls /api/applications/{id}/retry."""
+    app_row = _own_application(app_id, current_user, db)
+    if not _real_apply_allowed(current_user):
+        _require_automation(current_user)
+        raise HTTPException(status_code=403, detail="Real auto-apply isn't available right now.")
+    if app_row.status not in RETRYABLE or not app_row.job_link:
+        raise HTTPException(status_code=409, detail="This application can't be retried.")
+    user_key = f"user_{current_user.id}"
+    missing = job_boards.missing_sign_ins(user_key, [app_row.job_link])
+    if missing:
+        names = ", ".join(str(job_boards.BOARDS[b]["name"]) for b in missing)  # type: ignore[index]
+        raise HTTPException(status_code=409, detail={"message": f"Sign in to {names} first.", "boards": missing})
+    if background.running_for(f"apply:{user_key}:"):
+        raise HTTPException(status_code=409, detail="Your other auto-apply run is still going. Wait for it to finish.")
+    _charge_agent_run(db, current_user)
+    job = {"title": app_row.job_title, "company": app_row.company, "link": app_row.job_link, "logo_url": app_row.logo_url}
+    profile = _structured_profile(current_user)
+    user_id = current_user.id
+
+    def run(task: background.Task) -> dict:
+        from agent import nodes
+
+        out = nodes.auto_apply_node({"scored_jobs": [job], "structured_profile": profile, "user_id": user_key,
+                                     "session_id": None})  # type: ignore[typeddict-item]
+        r = (out.get("application_results") or [{}])[0]
+        from database import SessionLocal
+        with SessionLocal() as s2:
+            row = s2.get(models.Application, app_id)
+            if row is not None and row.user_id == user_id:
+                status = _application_status(r.get("final_status", "error"))
+                if r.get("final_status") != "already_applied":
+                    row.status = status
+                    row.action_log = [str(x)[:300] for x in (r.get("action_log") or [])][-80:] or None
+                    if r.get("screenshots"):
+                        for old in row.screenshots or []:
+                            get_storage().delete(old)
+                        row.screenshots = r["screenshots"]
+                    row.open_questions = r.get("open_questions") or None
+                    row.timestamp = utcnow()
+                s2.commit()
+        return {"status": _application_status(r.get("final_status", "error")), "message": out["messages"][0].content}
+
+    try:
+        background.start(f"apply:{user_key}:retry-{app_id}", run)
+    except background.AlreadyRunning as e:
+        raise HTTPException(status_code=409, detail=str(e)) from None
+    return {"status": "running"}
+
+
+@app.get("/api/applications/{app_id}/retry")
+def retry_status(app_id: int, current_user: models.User = Depends(get_current_user)):
+    task = background.get(f"apply:user_{current_user.id}:retry-{app_id}")
+    if task is None:
+        raise HTTPException(status_code=404, detail="No retry running for this application.")
+    return _with_needs_you(task.public(), current_user)
+
+
+# --- saved answers (Profile -> Application answers) ----------------------------------------------
+
+class SavedAnswerUpdate(BaseModel):
+    answer: str
+
+
+@app.get("/api/answers")
+def list_answers(current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The answers the agent saved from you, to view, edit or delete."""
+    rows = (db.query(models.SavedAnswer).filter(models.SavedAnswer.user_id == current_user.id)
+            .order_by(models.SavedAnswer.updated_at.desc()).all())
+    return [{"id": r.id, "question": r.question, "answer": r.answer, "company": r.company, "kind": r.kind,
+             "ai_written": r.ai_written, "updated_at": r.updated_at.isoformat() if r.updated_at else None} for r in rows]
+
+
+def _own_answer(answer_id: int, user: models.User, db: Session) -> models.SavedAnswer:
+    row = db.query(models.SavedAnswer).filter(models.SavedAnswer.id == answer_id,
+                                              models.SavedAnswer.user_id == user.id).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Answer not found")
+    return row
+
+
+@app.put("/api/answers/{answer_id}")
+def update_answer(answer_id: int, req: SavedAnswerUpdate, current_user: models.User = Depends(get_current_user),
+                  db: Session = Depends(get_db)):
+    row = _own_answer(answer_id, current_user, db)
+    text = req.answer.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="An answer can't be empty. Delete it instead.")
+    row.answer = text[:4000]
+    row.ai_written = False  # edited by you
+    db.commit()
+    return {"status": "ok"}
+
+
+@app.delete("/api/answers/{answer_id}")
+def delete_answer(answer_id: int, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
+    db.delete(_own_answer(answer_id, current_user, db))
+    db.commit()
+    return {"status": "ok"}
+
 
 @app.put("/api/applications/{app_id}/status")
 async def update_application_status(

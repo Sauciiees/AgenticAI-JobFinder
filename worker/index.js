@@ -23,8 +23,12 @@ const AUTOMATION_PATHS = [
   "/api/job-finder/resume",
   "/api/job-finder/apply-status",
   "/api/job-finder/apply-stop",
+  "/api/job-finder/needs-you",
 ];
-const isAutomationPath = (p) => AUTOMATION_PATHS.some((a) => p === a || p.startsWith(`${a}/`));
+// Retrying one application runs the agent too.
+const AUTOMATION_PATTERNS = [/^\/api\/applications\/\d+\/retry$/];
+const isAutomationPath = (p) => AUTOMATION_PATHS.some((a) => p === a || p.startsWith(`${a}/`))
+  || AUTOMATION_PATTERNS.some((r) => r.test(p));
 
 const TUNNEL_HOST = /^[a-z0-9-]+\.trycloudflare\.com$/;
 const ORIGIN_CACHE_MS = 60_000;

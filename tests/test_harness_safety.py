@@ -114,8 +114,8 @@ def _fake_apply_each(monkeypatch, outcomes):
     monkeypatch.setattr(job_boards, "profile_dir", lambda user_key: "/tmp/none")
     seen = []
 
-    def fake_job(job_url, should_stop=None, **kw):
-        seen.append(job_url)
+    def fake_job(job, should_stop=None, **kw):
+        seen.append(job["link"])
         status = outcomes[len(seen) - 1]
         if callable(status):
             status = status()
@@ -136,7 +136,7 @@ def test_stop_button_stops_after_the_current_job(monkeypatch):
     agent, seen = _fake_apply_each(monkeypatch, [submit_then_stop, "submitted", "submitted"])
     run_control.begin("user_42")
     try:
-        results = agent._apply_each(JOBS, {}, "", None, "user_42")
+        results = agent._apply_each(JOBS, {}, "", None, "user_42", model=object())
     finally:
         run_control.end("user_42")
     assert len(seen) == 1
@@ -146,7 +146,7 @@ def test_stop_button_stops_after_the_current_job(monkeypatch):
 
 def test_ai_outage_leaves_the_other_jobs_untouched(monkeypatch):
     agent, seen = _fake_apply_each(monkeypatch, ["submitted", "ai_unavailable", "submitted"])
-    results = agent._apply_each(JOBS, {}, "", None, "user_43")
+    results = agent._apply_each(JOBS, {}, "", None, "user_43", model=object())
     assert len(seen) == 2
     assert [r["final_status"] for r in results] == ["submitted", "ai_unavailable", "not_started"]
 

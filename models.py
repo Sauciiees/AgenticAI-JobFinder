@@ -79,6 +79,11 @@ class Application(Base):
     company: Mapped[str | None] = mapped_column(String, nullable=True)
     # The job's own link, so the agent never applies to the same job twice.
     job_link: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Real auto-apply: the agent's step log, up to 3 screenshot storage keys (kept 30 days) and the
+    # questions it still needs answered ("Needs your input").
+    action_log: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    screenshots: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
+    open_questions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     logo_url: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="Applied", nullable=True)
     assets_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -167,3 +172,22 @@ class AgentRun(Base):
     model_calls: Mapped[int] = mapped_column(Integer, default=0)
     # [{title, company, link, final_status, steps, model_calls, seconds}]
     jobs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
+
+
+class SavedAnswer(Base):
+    """An answer the user gave the auto-apply agent ("expected salary", "why do you want to work
+    here"), reused on later applications. A company-specific answer (company set) is only reused for
+    that company. ai_written marks answers the model drafted at the user's request; that mark is
+    only ever shown to the user, never sent to an employer."""
+
+    __tablename__ = "saved_answers"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    question: Mapped[str] = mapped_column(Text)
+    question_key: Mapped[str] = mapped_column(String, index=True)  # normalised question, for matching
+    answer: Mapped[str] = mapped_column(Text)
+    company: Mapped[str | None] = mapped_column(String, nullable=True)
+    kind: Mapped[str] = mapped_column(String, default="fact")  # "fact" or "writing"
+    ai_written: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)

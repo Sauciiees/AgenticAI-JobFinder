@@ -22,8 +22,8 @@ POINT_SCALE = 1000
 MAX_VALUE_CHARS = 2000
 
 ACTIONS = {"click", "type", "select", "upload", "scroll_down", "scroll_up",
-           "captcha", "login_required", "done", "stuck"}
-POINTED = {"click", "type", "select", "upload"}
+           "captcha", "login_required", "done", "stuck", "ask_user", "ready_to_submit"}
+POINTED = {"click", "type", "select", "upload", "ready_to_submit"}
 
 # Hosts that only take payments. Matched on the host and its subdomains.
 PAYMENT_HOSTS = (
@@ -40,6 +40,9 @@ INTERNAL_SCHEMES = {"about", "blob", "data"}  # pages the browser makes itself; 
 PAYMENT_WORDS = re.compile(
     r"\b(pay( now)?|payment|checkout|purchase|buy( now)?|add to cart|credit card|debit card|"
     r"card number|cvv|cvc|registration fee|application fee|processing fee|deposit|top ?up|wire transfer)\b", re.I)
+# The final submit: with the review step on, clicking it directly is refused ("ready_to_submit" instead).
+SUBMIT_WORDS = re.compile(r"\b(submit|send)( (my|your|the))?( application| applications| cv| resume)?\b|"
+                          r"\b(finish|complete) (my |your |the )?application\b|ส่งใบสมัคร|ยืนยันการสมัคร", re.I)
 # Typing into these is refused too.
 CARD_FIELDS = re.compile(r"\b(card number|credit card|debit card|cvv|cvc|expiry date|security code|iban|"
                          r"bank account|routing number|swift)\b", re.I)
@@ -62,7 +65,7 @@ def blocked_url(url: str) -> str:
     return ""
 
 
-def check_action(action: dict) -> str:
+def check_action(action: dict, review_before_submit: bool = False) -> str:
     """Why this action may not run, or "" when it may. The model is shown the reason."""
     kind = action.get("action")
     if kind not in ACTIONS:
@@ -82,6 +85,11 @@ def check_action(action: dict) -> str:
     target = str(action.get("target") or "")
     if kind == "click" and PAYMENT_WORDS.search(target):
         return "Payments are not allowed: job applications never ask for money. If this is the only way on, use \"stuck\"."
+    if kind == "click" and review_before_submit and SUBMIT_WORDS.search(target):
+        return ("Don't click the final submit button yourself: respond \"ready_to_submit\" with its point, and the "
+                "applicant reviews the application first.")
+    if kind == "ask_user" and not str(action.get("question") or "").strip():
+        return '"ask_user" needs a "question".'
     if kind in ("type", "select") and CARD_FIELDS.search(target):
         return "Entering card or bank details is not allowed. Use \"stuck\" if the form requires it."
     return ""
