@@ -31,17 +31,17 @@ class FakeLLM:
         if "job search assistant" in prompt:
             return AIMessage(content='{"title": "Data Analyst", "location": "Bangkok"}')
         if "Matching Agent" in prompt:
+            import re
             return AIMessage(content=json.dumps([
-                {"title": j["title"], "company": j["company"], "match_score": "88", "details": "Good fit",
-                 "link": j["link"]} for j in FAKE_JOBS]))
+                {"index": int(i), "match_score": "88", "details": "Good fit"} for i in re.findall(r"^JOB (\d+):", prompt, re.M)]))
         if "Career Coach" in prompt:
             return AIMessage(content="### Data Analyst at Acme\nDear hiring team...")
         if "DRY-RUN" in prompt:
             return AIMessage(content=json.dumps([
-                {"title": j["title"], "company": j["company"],
+                {"index": i,
                  "answers": {"Full name": "Alex Demo", "Email": "alex.demo@example.com"},
                  "steps": ["Open the posting", "Click Apply", "Upload the CV", "Submit skipped (demo)"]}
-                for j in FAKE_JOBS]))
+                for i, _ in enumerate(FAKE_JOBS)]))
         return AIMessage(content="Happy to help with your career!")
 
 
