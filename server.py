@@ -767,6 +767,16 @@ def set_auto_apply_switch(req: AutoApplySwitch, current_user: models.User = Depe
     return {"paused": req.paused, "applies": run_control.switch_applies()}
 
 
+@app.get("/api/admin/stats")
+def auto_apply_stats(days: int = 14, current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """The owner's stats: success rate, model calls per day, why jobs didn't go through, and results
+    by model and prompt version."""
+    _require_owner(current_user)
+    import agent_stats
+
+    return agent_stats.stats(db, max(1, min(days, 90)))
+
+
 def _user_payload(u: models.User) -> dict:
     """What the browser may know about the signed-in user (never the password hash or the token)."""
     return {

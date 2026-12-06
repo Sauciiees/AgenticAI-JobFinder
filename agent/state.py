@@ -19,4 +19,6 @@ class State(TypedDict):
   selected_jobs: list[dict[str, Any]]  # Jobs the user selected from the card UI
   application_results: list[dict[str, Any]]  # Results from auto-apply agent (per job: success, status, log)
   real_apply: bool  # set on resume: real browser auto-apply (True) or the dry run (False)
+  chat_summary: str  # running summary of chat messages older than the last 10 (general_chat_node)
+  summary_upto: int  # how many chat messages the summary covers
   session_id: str  # set on resume: the chat this run belongs to (saved with the run record)

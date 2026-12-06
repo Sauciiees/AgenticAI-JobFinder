@@ -59,30 +59,67 @@ Do not add any other text."""
   }
 
 
+RECENT_TURNS = 10     # the last messages the chat agent reads word for word
+SUMMARY_EVERY = 6     # fold older messages into the summary once this many have built up
+
+
+def _transcript(messages: list) -> list[str]:
+  out = []
+  for msg in messages:
+    if hasattr(msg, "content") and getattr(msg, "type", "") in ("human", "ai"):
+      role = "user" if msg.type == "human" else "assistant"
+      out.append(f"{role}: {extract_text_from_response(msg.content)[:2000]}")
+  return out
+
+
+def _update_summary(state: State, lines: list[str]) -> dict:
+  """Folds messages older than the last RECENT_TURNS into a running summary, a few at a time, so a
+  long chat still remembers what the user said early on (their preferred cities, a role they ruled
+  out) without the prompt growing with every message."""
+  summary = state.get("chat_summary", "") or ""
+  done = int(state.get("summary_upto", 0) or 0)
+  older = len(lines) - RECENT_TURNS
+  if older - done < SUMMARY_EVERY:
+      return {}
+  new = "\n".join(lines[done:older])
+  prompt = f"""Update the running summary of a conversation between a job seeker and their career assistant.
+
+SUMMARY SO FAR:
+{summary or "(empty)"}
+
+NEW MESSAGES TO FOLD IN:
+{new}
+
+Write the updated summary in at most 150 words: what the user wants (roles, places, salary, timing),
+facts about them, decisions made and open questions. Keep earlier points that still matter. Plain text only."""
+  try:
+      text = extract_text_from_response(llm.invoke([HumanMessage(content=prompt)]).content).strip()
+  except Exception as e:
+      print(f"Couldn't update the chat summary: {e}")
+      return {}
+  return {"chat_summary": text[:1500], "summary_upto": older} if text else {}
+
+
 def general_chat_node(state: State):
   """General Chat Node: Career Advisor Chatbot.
-  
-  This node responds to casual questions, career advice, and resume feedback.
-  It loads the user's CV from the vector store so it knows their background.
-  """
-  # Build conversation history for context
-  chat_history = []
-  for msg in state["messages"]:
-    if hasattr(msg, "content"):
-      role = "user" if msg.type == "human" else "assistant"
-      chat_history.append(f"{role}: {msg.content}")
 
-  history_text = "\n".join(chat_history[-10:])  # Last 10 messages for context
+  Answers career questions with the user's CV and profile. It reads the last RECENT_TURNS messages
+  word for word and a running summary of everything before them (_update_summary).
+  """
+  lines = _transcript(state["messages"])
+  memory = _update_summary(state, lines)
+  summary = memory.get("chat_summary", state.get("chat_summary", "")) or ""
+  history_text = "\n".join(lines[-RECENT_TURNS:])
 
   user_id = state.get("user_id", "anonymous")
   structured_profile = state.get("structured_profile", {})
   user_name = structured_profile.get("full_name", "there")
-  
+
   # The user's whole uploaded CV, in order
   retrieved_chunks = vector_store.get_user_documents(user_id)
   actual_user_profile = "\n".join(retrieved_chunks) if retrieved_chunks else "No resume documents uploaded yet."
 
-  prompt = f"""You are an expert Career Advisor and AI Assistant called "JobFinder AI". 
+  prompt = f"""You are an expert Career Advisor and AI Assistant called "JobFinder AI".
 You are speaking with {user_name}.
 
 Here is their uploaded CV/Resume content:
@@ -96,7 +133,7 @@ Your Job:
 2. If they ask about their CV or profile, use the information provided above.
 3. If they want to search for actual live jobs, tell them to explicitly ask you to "Search for jobs" and the system will automatically run the job search pipeline for them.
 4. Be friendly, concise, and highly constructive. If they speak Thai, answer in Thai. If in English, answer in English.
-
+{f"{chr(10)}Earlier in this conversation (summary):{chr(10)}{summary}{chr(10)}" if summary else ""}
 Recent conversation:
 {history_text}
 """
@@ -107,6 +144,7 @@ Recent conversation:
   return {
       "messages": [response],
       "chat_response": chat_text,
+      **memory,
   }
 
 def job_search_agent(state: State):
@@ -515,6 +553,12 @@ def _save_run(state: State, results: list[dict], started_at) -> None:
           db.commit()
   except Exception as e:
       print(f"Couldn't save the run record: {e}")
+      return
+  try:
+      import agent_stats
+      agent_stats.check_alert()
+  except Exception as e:
+      print(f"Couldn't check the success-rate alert: {e}")
 
 
 def _apply_summary(results: list[dict]) -> str:

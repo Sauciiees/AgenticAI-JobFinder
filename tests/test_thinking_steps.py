@@ -94,3 +94,41 @@ def test_long_cvs_are_searched_instead(monkeypatch):
     assert nodes._cv_context("user_1", "SQL") == "the relevant part"
     monkeypatch.setattr(nodes.vector_store, "get_user_documents", lambda user: ["short CV"])
     assert nodes._cv_context("user_1", "SQL") == "short CV"
+
+
+# --- step 9: chat memory ------------------------------------------------------------------------
+
+class ChatLLM:
+    def __init__(self):
+        self.prompts = []
+
+    def invoke(self, messages):
+        prompt = messages[-1].content
+        self.prompts.append(prompt)
+        if prompt.startswith("Update the running summary"):
+            return AIMessage(content="Wants data roles in Chiang Mai only.")
+        return AIMessage(content="Sure!")
+
+
+def test_long_chats_keep_a_running_summary(monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    import agent.nodes as nodes
+
+    llm = ChatLLM()
+    monkeypatch.setattr(nodes, "llm", llm)
+    monkeypatch.setattr(nodes.vector_store, "get_user_documents", lambda user: [])
+    msgs = [HumanMessage(content="I only want jobs in Chiang Mai")] + [
+        (HumanMessage if i % 2 else AIMessage)(content=f"message {i}") for i in range(1, 12)]
+
+    short = nodes.general_chat_node({"messages": msgs[:8], "structured_profile": {}, "user_id": "user_1"})
+    assert "chat_summary" not in short and len(llm.prompts) == 1          # nothing old enough yet
+
+    out = nodes.general_chat_node({"messages": msgs + [HumanMessage(content="m12"), AIMessage(content="m13"),
+                                                       HumanMessage(content="m14"), AIMessage(content="m15"),
+                                                       HumanMessage(content="anything near me?")],
+                                   "structured_profile": {}, "user_id": "user_1"})
+    assert "Chiang Mai" in llm.prompts[1]                                  # the old message was summarised
+    assert out["chat_summary"] == "Wants data roles in Chiang Mai only." and out["summary_upto"] == 7
+    assert "Earlier in this conversation (summary):\nWants data roles in Chiang Mai only." in llm.prompts[2]
+    assert "I only want jobs in Chiang Mai" not in llm.prompts[2]          # not repeated word for word

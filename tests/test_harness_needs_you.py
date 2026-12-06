@@ -178,3 +178,54 @@ def test_retry_runs_the_agent_again_on_one_job(client, make_user, public_automat
     assert applied == ["https://gamma.com/jobs/2"]
     row = next(a for a in client.get("/api/applications", headers=headers).json() if a["id"] == app_id)
     assert row["status"] == "Applied" and row["open_questions"] == []
+
+
+# --- step 8: owner stats and the success-rate alert ------------------------------------------------
+
+def _run(uid, statuses, days_ago=0, version="apply-v3"):
+    from datetime import timedelta
+
+    from database import utcnow
+    from models import AgentRun
+
+    with SessionLocal() as db:
+        db.add(AgentRun(user_id=uid, started_at=utcnow() - timedelta(days=days_ago, minutes=len(statuses)),
+                        model="gemini-x", prompt_version=version, stop_reason="completed", model_calls=10,
+                        jobs=[{"title": "t", "final_status": s} for s in statuses]))
+        db.commit()
+
+
+def test_owner_stats(client, make_user, monkeypatch):
+    username, _, owner = make_user()
+    monkeypatch.setattr(config, "OWNER_USERNAMES", {username.lower()})
+    uid = _uid(client, owner)
+    _run(uid, ["submitted", "submitted", "stuck", "needs_input"], version="apply-v2")
+    _run(uid, ["submitted", "unconfirmed"], days_ago=1)
+    _, _, someone = make_user()
+    assert client.get("/api/admin/stats", headers=someone).status_code == 404
+    d = client.get("/api/admin/stats", headers=owner).json()
+    assert d["runs"] >= 2 and d["model_calls"] >= 20
+    versions = {v["version"]: v for v in d["by_version"]}
+    assert versions["gemini-x · apply-v2"]["success_rate"] == round(2 / 3, 3)   # needs_input isn't counted
+    assert dict(d["not_submitted"])["unconfirmed"] >= 1
+
+
+def test_success_rate_drop_alerts_once_a_day(client, make_user, monkeypatch):
+    import sentry_sdk
+
+    import agent_stats
+    from models import AgentRun
+
+    with SessionLocal() as db:   # start from a clean slate of runs
+        db.query(AgentRun).delete()
+        db.commit()
+    sent = []
+    monkeypatch.setattr(sentry_sdk, "capture_message", lambda msg, level=None: sent.append(msg))
+    _, _, headers = make_user()
+    uid = _uid(client, headers)
+    _run(uid, ["submitted"] * 18 + ["stuck"] * 2, days_ago=3)    # 90% the week before
+    assert agent_stats.check_alert() is None                    # not enough recent jobs yet
+    _run(uid, ["stuck"] * 16 + ["submitted"] * 4)                # 20% now
+    assert "dropped: 20%" in agent_stats.check_alert()
+    assert agent_stats.check_alert() is None                    # once a day
+    assert len(sent) == 1

@@ -1302,11 +1302,32 @@
         btn.disabled = false;
       }
     });
+    const stats = h("div", { class: "owner-stats" }, h("span", { class: "skeleton", style: "width:50%;height:16px" }));
+    const pct = (r) => (r == null ? "–" : `${Math.round(r * 100)}%`);
+    const NAMES = { unconfirmed: "Unconfirmed", stuck: "Stuck", stuck_looping: "Stuck (looping)", error: "Error",
+      max_steps_reached: "Ran out of steps", ai_unavailable: "AI unavailable", needs_input: "Needed the user",
+      captcha_timeout: "CAPTCHA not solved", login_required: "Sign-in needed", skipped_by_user: "Skipped by user",
+      not_started: "Not started", stopped: "Stopped", paused_by_owner: "Paused by you", completed: "Completed" };
+    api("GET", "/api/admin/stats").then((d) => {
+      if (!d.runs) { stats.replaceChildren(h("p", { class: "hint" }, "No real auto-apply runs in the last 14 days.")); return; }
+      const table = (head, rows) => h("table", { class: "stats-table" },
+        h("thead", null, h("tr", null, head.map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", null, rows.map((r) => h("tr", null, r.map((c) => h("td", null, c))))));
+      stats.replaceChildren(
+        h("p", { class: "stats-head num" }, `Last ${d.days} days: ${d.runs} runs, ${d.jobs} jobs, ${d.submitted} submitted · success rate ${pct(d.success_rate)} · ${d.model_calls} model calls`),
+        h("h3", null, "Per day"),
+        table(["Day", "Runs", "Jobs", "Success", "Model calls"], d.per_day.map((x) => [x.day, x.runs, x.jobs, pct(x.success_rate), x.model_calls])),
+        d.not_submitted.length ? [h("h3", null, "Why jobs didn't go through"),
+          table(["Reason", "Jobs"], d.not_submitted.map(([k, n]) => [NAMES[k] || k, n]))] : null,
+        h("h3", null, "By model and prompt version"),
+        table(["Version", "Jobs", "Success"], d.by_version.map((x) => [x.version, x.jobs, pct(x.success_rate)])),
+        h("p", { class: "hint" }, "Success rate counts only jobs the agent really tried. Sentry warns you if it drops sharply."));
+    }).catch((e) => stats.replaceChildren(h("p", { class: "hint" }, e.message)));
     return h("section", { class: "setting", "aria-labelledby": "sec-owner" },
       h("div", { class: "setting-label" },
         h("h2", { id: "sec-owner" }, "Site owner"),
-        h("p", null, "Only you see this. Stops real auto-apply on the public site at once, without a redeploy.")),
-      h("div", { class: "setting-panel" }, btn, status));
+        h("p", null, "Only you see this. The off switch stops real auto-apply on the public site at once, without a redeploy.")),
+      h("div", { class: "setting-panel" }, btn, status, stats));
   }
 
   function renderBoardsSection() {

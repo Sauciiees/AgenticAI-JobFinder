@@ -767,3 +767,10 @@ input[type="checkbox"]:checked::after { transform: rotate(-45deg) scale(1); }
   .ny-answers { grid-template-columns: 1fr; }
 }
 .needs-you .block-actions { background: transparent; padding: 0; position: static; box-shadow: none; }
+.owner-stats { display: grid; gap: 10px; margin-top: 12px; }
+.owner-stats h3 { font-size: 14px; font-weight: 500; margin-top: 6px; }
+.stats-head { font-size: 14px; }
+.stats-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.stats-table th, .stats-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.stats-table th { color: var(--muted); font-weight: 500; }
+.owner-stats { overflow-x: auto; }
