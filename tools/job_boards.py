@@ -148,8 +148,17 @@ def _has_auth_cookie(context, board: dict) -> bool:
 
 
 # Sign-in windows may only go to the board itself and the usual "Sign in with ..." providers.
-SIGN_IN_PROVIDERS = ("accounts.google.com", "google.com", "facebook.com", "appleid.apple.com", "apple.com",
-                     "login.microsoftonline.com", "login.live.com", "microsoft.com")
+SIGN_IN_PROVIDERS = ("accounts.google.com", "google.com", "google.co.th", "facebook.com", "appleid.apple.com",
+                     "apple.com", "login.microsoftonline.com", "login.live.com", "microsoft.com")
+
+
+def _open_page(context):
+    """The newest tab that's still open, or None when every window is closed. "Sign in with
+    Google" and the like open a popup that closes itself when it's done."""
+    for page in reversed(context.pages):
+        if not page.is_closed():
+            return page
+    return None
 
 
 def _host_allowed(url: str, hosts: tuple) -> bool:
@@ -206,17 +215,25 @@ def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event |
             seen_at = None
             while time.monotonic() < deadline:
                 try:
-                    if not context.pages or (finish is not None and finish.is_set()):
+                    if finish is not None and finish.is_set():
                         break
+                    current = _open_page(context)
+                    if current is None:
+                        break  # the user closed every window
                     if board["auth_cookie"] is not None and _has_auth_cookie(context, board):
                         signed_in = True
                         # Give the site a moment to finish its redirects, then close for the user.
                         seen_at = seen_at or time.monotonic()
                         if time.monotonic() - seen_at > 3:
                             break
-                    context.pages[-1].wait_for_timeout(1000)
                 except Exception:
-                    break  # the user closed the window
+                    break  # the browser itself went away
+                try:
+                    current.wait_for_timeout(1000)
+                except Exception:
+                    # That tab closed while we waited, e.g. a "Sign in with Google" popup finishing.
+                    # The sign-in carries on in the board's own tab.
+                    time.sleep(0.2)
             if board["auth_cookie"] is not None and not signed_in:
                 try:
                     signed_in = _has_auth_cookie(context, board)

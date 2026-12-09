@@ -82,4 +82,4 @@ jobs:
       - run: pip install -r requirements-automation.txt pytest==9.2.0
       - run: playwright install --with-deps chromium
       - name: The auto-apply agent on the practice job forms (scripted model, real browser)
-        run: pytest -q tests/test_practice_forms.py
+        run: pytest -q tests/test_practice_forms.py tests/test_sign_in_window.py

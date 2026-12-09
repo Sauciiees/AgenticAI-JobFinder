@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Practice board: sign in</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<main>
+  <h1>Sign in to Practice Board</h1>
+  <!-- Like "Sign in with Google": a popup signs you in and closes itself, then this page
+       finishes signing in (sets its session cookie). -->
+  <button id="google" type="button">Sign in with Google</button>
+  <p id="status"></p>
+</main>
+<script>
+document.getElementById("google").addEventListener("click", () => {
+  const popup = window.open("board_login_popup.html", "provider", "width=480,height=560");
+  const timer = setInterval(() => {
+    if (popup.closed) {
+      clearInterval(timer);
+      setTimeout(() => {
+        document.cookie = "board_session=ok; path=/";
+        document.getElementById("status").textContent = "Signed in";
+      }, 2500);
+    }
+  }, 200);
+});
+</script>
+</body>
+</html>
