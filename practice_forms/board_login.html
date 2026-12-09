@@ -17,7 +17,7 @@ document.getElementById("google").addEventListener("click", () => {
       clearInterval(timer);
       setTimeout(() => {
         document.cookie = "board_session=ok; path=/";
-        document.getElementById("status").textContent = "Signed in";
+        location.href = "board_home.html";
       }, 2500);
     }
   }, 200);

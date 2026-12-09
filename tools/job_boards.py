@@ -25,6 +25,8 @@ STATE_FILE = "job_boards.json"
 LOGIN_WINDOW_TIMEOUT_S = 15 * 60  # close an abandoned sign-in window after 15 minutes
 
 # auth_cookie: the cookie that only exists while signed in. None = can't verify, ask the user.
+# login_paths: pages that mean "not signed in yet". A stale cookie can outlive the sign-in, so a
+# board with an auth_cookie also has to have moved past these pages.
 BOARDS = {
     "linkedin": {
         "name": "LinkedIn",
@@ -32,6 +34,8 @@ BOARDS = {
         "login_url": "https://www.linkedin.com/login",
         "cookie_url": "https://www.linkedin.com",
         "auth_cookie": "li_at",
+        # Still on one of these, the sign-in isn't finished, whatever cookies are left over.
+        "login_paths": ("/login", "/uas/", "/checkpoint", "/authwall", "/signup", "/start/"),
     },
     "jobsdb": {
         "name": "JobsDB",
@@ -147,6 +151,19 @@ def _has_auth_cookie(context, board: dict) -> bool:
     return any(c["name"] == board["auth_cookie"] and c.get("value") for c in cookies)
 
 
+def _past_sign_in(url: str, board: dict) -> bool:
+    """True when url is one of the board's own pages other than its sign-in pages."""
+    parsed = urlparse(url or "")
+    host = (parsed.hostname or "").lower()
+    if not any(host == h or host.endswith("." + h) for h in board["hosts"]):
+        return False
+    return not any(parsed.path.startswith(p) for p in board.get("login_paths", ()))
+
+
+def _signed_in_now(context, url: str, board: dict) -> bool:
+    return _past_sign_in(url, board) and _has_auth_cookie(context, board)
+
+
 # Sign-in windows may only go to the board itself and the usual "Sign in with ..." providers.
 SIGN_IN_PROVIDERS = ("accounts.google.com", "google.com", "google.co.th", "facebook.com", "appleid.apple.com",
                      "apple.com", "login.microsoftonline.com", "login.live.com", "microsoft.com")
@@ -220,6 +237,7 @@ def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event |
             signed_in = None if board["auth_cookie"] is None else False
             deadline = time.monotonic() + LOGIN_WINDOW_TIMEOUT_S
             seen_at = None
+            last_url = page.url
             while time.monotonic() < deadline:
                 try:
                     if finish is not None and finish.is_set():
@@ -227,13 +245,15 @@ def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event |
                     current = _open_page(context)
                     if current is None:
                         break  # the user closed every window
-                    if board["auth_cookie"] is not None and _has_auth_cookie(context, board):
+                    last_url = current.url
+                    if board["auth_cookie"] is not None and _signed_in_now(context, last_url, board):
                         signed_in = True
                         # Give the site a moment to finish its redirects, then close for the user.
                         seen_at = seen_at or time.monotonic()
                         if time.monotonic() - seen_at > 3:
                             break
-                except Exception:
+                except Exception as e:
+                    print(f"Sign-in window for {board['name']} ended: {e}")
                     break  # the browser itself went away
                 try:
                     current.wait_for_timeout(1000)
@@ -243,7 +263,7 @@ def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event |
                     time.sleep(0.2)
             if board["auth_cookie"] is not None and not signed_in:
                 try:
-                    signed_in = _has_auth_cookie(context, board)
+                    signed_in = _signed_in_now(context, last_url, board)
                 except Exception:
                     pass
             try:

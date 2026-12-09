@@ -14,7 +14,7 @@ from tools import job_boards  # noqa: E402
 def test_sign_in_survives_a_provider_popup(tmp_path, monkeypatch):
     with harness.Server() as server:
         board = {"name": "Practice Board", "hosts": ("127.0.0.1",), "login_url": server.base + "board_login.html",
-                 "cookie_url": server.base, "auth_cookie": "board_session"}
+                 "cookie_url": server.base, "auth_cookie": "board_session", "login_paths": ("/board_login",)}
         monkeypatch.setitem(job_boards.BOARDS, "practice", board)
         monkeypatch.setattr(job_boards, "PROFILE_ROOT", str(tmp_path))
         monkeypatch.setattr(job_boards, "BROWSER_ARGS", {**job_boards.BROWSER_ARGS, "headless": True})
@@ -66,3 +66,30 @@ def test_the_site_guard_lets_sign_in_popups_open_and_still_blocks_other_sites(tm
             assert blocked.value.evaluate("document.title") != "Practice board: sign in"
         finally:
             context.close()
+
+
+def test_a_left_over_cookie_does_not_count_while_still_on_the_login_page(tmp_path, monkeypatch):
+    """A sign-in cookie from an earlier, unfinished attempt used to close the window at once
+    ("signed in") while the board still showed its login page."""
+    import time
+
+    from playwright.sync_api import sync_playwright
+
+    with harness.Server() as server:
+        board = {"name": "Practice Board", "hosts": ("127.0.0.1",), "login_url": server.base + "board_login.html",
+                 "cookie_url": server.base, "auth_cookie": "board_session", "login_paths": ("/board_login",)}
+        monkeypatch.setitem(job_boards.BOARDS, "practice", board)
+        monkeypatch.setattr(job_boards, "PROFILE_ROOT", str(tmp_path))
+        monkeypatch.setattr(job_boards, "BROWSER_ARGS", {**job_boards.BROWSER_ARGS, "headless": True})
+        with sync_playwright() as p:   # the stale cookie, left in the user's browser profile
+            context = p.chromium.launch_persistent_context(job_boards.profile_dir("user_2"), headless=True)
+            context.add_cookies([{"name": "board_session", "value": "old", "url": server.base,
+                                  "expires": time.time() + 86400}])
+            context.close()
+
+        finish = threading.Event()
+        threading.Timer(7, finish.set).start()   # the user gives up with "I'm done"
+        started = time.monotonic()
+        result = job_boards.open_sign_in_window("user_2", "practice", finish=finish)
+        assert time.monotonic() - started >= 6.5          # the window waited for the user
+        assert result == {"board": "practice", "signed_in": False}
