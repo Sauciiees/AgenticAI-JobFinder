@@ -111,6 +111,9 @@ DEMO_VIDEO_URL = os.getenv("DEMO_VIDEO_URL", "")
 # can be compared when one changes.
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gemini-3.1-flash-lite")
 VISION_MODEL = os.getenv("VISION_MODEL", "gemini-3.1-flash-lite")
+# Seconds one Gemini call may take. Without a limit a stalled call hung an auto-apply run forever;
+# a call that runs out is retried like any other dropped connection.
+MODEL_TIMEOUT_S = _int("MODEL_TIMEOUT_S", 60)
 
 # Accounts (usernames, comma-separated) that may use the owner's controls: the off switch for real
 # auto-apply on the public site, and the run stats.

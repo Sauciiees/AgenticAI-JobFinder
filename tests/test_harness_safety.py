@@ -295,3 +295,30 @@ def test_duplicates_are_not_logged_again(client, make_user, fake_agent, public_a
     assert body["result"]["already_applied"] == 1 and body["result"]["submitted"] == 1
     apps = client.get("/api/applications", headers=headers).json()
     assert [a["job_title"] for a in apps] == ["BI Analyst"]
+
+
+def test_a_stalled_model_call_times_out_instead_of_hanging_the_run(monkeypatch):
+    """A Gemini call that never answered used to hang auto-apply on one step for good."""
+    import socket
+    import threading
+    import time
+
+    from tools import auto_apply_agent as agent
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(8)
+    held = []
+    threading.Thread(target=lambda: [held.append(server.accept()) for _ in range(8)], daemon=True).start()
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{server.getsockname()[1]}")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test")
+    monkeypatch.setattr(agent.config, "MODEL_TIMEOUT_S", 1)
+    monkeypatch.setattr(agent, "RETRY_WAITS", (0.1,))
+
+    model = agent.GeminiModel()
+    started = time.monotonic()
+    with pytest.raises(agent.ModelUnavailable):
+        agent._ask_model(lambda: model.look(b"\x89PNG", "next step?"))
+    assert time.monotonic() - started < 10     # two tries of about a second, not forever
+    assert len(held) == 2                       # it really asked twice
+    server.close()

@@ -64,7 +64,12 @@ class GeminiModel:
         import google.genai as genai
 
         self.genai = genai
-        self.client = genai.Client(api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+        # A time limit per call (a stalled call used to hang the run). Retries are _ask_model's job,
+        # so the library doesn't add its own on top.
+        self.client = genai.Client(
+            api_key=os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY"),
+            http_options=genai.types.HttpOptions(timeout=config.MODEL_TIMEOUT_S * 1000,
+                                                 retry_options=genai.types.HttpRetryOptions(attempts=1)))
 
     def look(self, screenshot: bytes, prompt: str) -> str:
         types = self.genai.types

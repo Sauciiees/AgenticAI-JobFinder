@@ -11,7 +11,7 @@ from agent.state import State
 from tools import ALL_TOOLS
 
 # Initialize Gemini models (using a stable model version)
-llm = ChatGoogleGenerativeAI(model=config.CHAT_MODEL, temperature=0.2)
+llm = ChatGoogleGenerativeAI(model=config.CHAT_MODEL, temperature=0.2, timeout=config.MODEL_TIMEOUT_S)
 llm_with_tools = llm.bind_tools(ALL_TOOLS)
 
 
