@@ -39,3 +39,30 @@ def test_sign_in_survives_a_provider_popup(tmp_path, monkeypatch):
         runner.join(40)
         assert not runner.is_alive()
         assert clicked and result == {"board": "practice", "signed_in": True}
+
+
+def test_the_site_guard_lets_sign_in_popups_open_and_still_blocks_other_sites(tmp_path):
+    """On the public site the sign-in browser only goes to the board and sign-in providers. A
+    popup's first page arrives before Playwright knows its frame; the guard used to crash there,
+    so "Sign in with Google" never opened."""
+    from playwright.sync_api import sync_playwright
+
+    with harness.Server() as server, sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(str(tmp_path / "profile"), headless=True)
+        try:
+            job_boards._keep_on_board(context, {"hosts": ("127.0.0.1",)})
+            page = context.pages[0]
+            page.goto(server.base + "board_login.html")
+
+            with context.expect_page() as allowed:
+                page.evaluate("window.open('board_login.html?popup=1', 'provider', 'width=480,height=560')")
+            allowed.value.wait_for_load_state("domcontentloaded")
+            assert allowed.value.url.endswith("board_login.html?popup=1")
+
+            other = server.base.replace("127.0.0.1", "localhost") + "board_login.html"   # not the board
+            with context.expect_page() as blocked:
+                page.evaluate(f"window.open('{other}', 'elsewhere', 'width=480,height=560')")
+            blocked.value.wait_for_timeout(1500)
+            assert blocked.value.evaluate("document.title") != "Practice board: sign in"
+        finally:
+            context.close()

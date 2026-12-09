@@ -173,9 +173,16 @@ def _keep_on_board(context, board: dict) -> None:
     """Blocks top-level navigations away from the board and its sign-in providers."""
     allowed = tuple(board["hosts"]) + SIGN_IN_PROVIDERS
 
+    def top_level(request) -> bool:
+        try:
+            return request.frame.parent_frame is None
+        except Exception:
+            # The first page of a new window ("Sign in with Google" opens a popup) arrives before
+            # Playwright knows the window's frame. A new window is top-level.
+            return True
+
     def guard(route, request):
-        if request.is_navigation_request() and request.frame.parent_frame is None \
-                and not _host_allowed(request.url, allowed):
+        if request.is_navigation_request() and top_level(request) and not _host_allowed(request.url, allowed):
             route.abort("blockedbyclient")
         else:
             route.continue_()
