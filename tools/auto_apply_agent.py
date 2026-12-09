@@ -450,6 +450,16 @@ def auto_apply_to_job(
     result: dict[str, Any] = {"success": False, "steps_taken": 0, "model_calls": 0, "seconds": 0.0,
                               "final_status": "error", "open_questions": [], "action_log": [], "shots": shots}
     stop_check = (lambda: should_stop() != "") if should_stop else None
+    report_to_user = on_status_update
+    label = f"[auto-apply] {(job.get('company') or '')[:30]} / {(job.get('title') or '')[:40]}:"
+
+    def status(step: int, message: Any) -> None:
+        """Progress for the web app, and the same line in the server log (docker compose logs)."""
+        print(label, message if isinstance(message, str) else json.dumps(message, default=str)[:300], flush=True)
+        if report_to_user:
+            report_to_user(step, message)
+
+    on_status_update = status
 
     def finish(status: str, line: str = "", questions: list[str] | None = None) -> None:
         result["final_status"] = status

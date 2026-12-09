@@ -41,6 +41,7 @@ class WorkingMemory:
         """A step, as the model and the user read it ("Step 3: type on "Email" value=...")."""
         self.recent.append(line)
         self.log.append(line)
+        print(f"[auto-apply]   {line[:300]}", flush=True)   # also in the server log
 
     def fail(self, what: str) -> None:
         if what not in self.failures:

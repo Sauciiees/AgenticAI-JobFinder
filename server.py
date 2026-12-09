@@ -1,7 +1,9 @@
+import faulthandler
 import hmac
 import json
 import os
 import re
+import signal
 import traceback
 import uuid
 from contextlib import asynccontextmanager
@@ -40,6 +42,11 @@ from auth import (
 from database import get_db, utcnow
 from storage import get_storage, user_prefix
 from tools import job_boards, screens
+
+# "Where is it stuck?": `docker compose kill -s USR1 backend` prints every thread's current line
+# to the log (docker compose logs backend), without stopping anything.
+if hasattr(signal, "SIGUSR1"):
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
 
 if config.SENTRY_DSN:
     # send_default_pii=False: no cookies, headers with credentials, or IP addresses go to Sentry.
