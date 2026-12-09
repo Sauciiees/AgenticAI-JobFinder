@@ -297,7 +297,7 @@ class NewSessionRequest(BaseModel):
 # 1. Update upload route to accept user_id and pass it to the parser
 # Add db: Session = Depends(get_db) to the parameters
 @app.post("/api/upload-resume")
-async def upload_resume(
+def upload_resume(
     session_id: str | None = None,
     file: UploadFile = File(...),
     current_user: models.User = Depends(get_current_user),
@@ -308,7 +308,7 @@ async def upload_resume(
     original = os.path.basename((file.filename or "").replace("\\", "/"))
     stem = re.sub(r"[^A-Za-z0-9._ -]", "_", os.path.splitext(original)[0]).strip(" .")[:100] or "cv"
 
-    data = await file.read(MAX_CV_BYTES + 1)
+    data = file.file.read(MAX_CV_BYTES + 1)
     if len(data) > MAX_CV_BYTES:
         limit_mb = MAX_CV_BYTES // (1024 * 1024)
         raise HTTPException(status_code=413, detail=f"That file is too large. The limit is {limit_mb} MB.")
@@ -346,7 +346,7 @@ async def upload_resume(
 
 # 2. Update start route to inject user_id into the LangGraph state
 @app.post("/api/job-finder/start")
-async def start_job_search(
+def start_job_search(
     req: SearchRequest,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)
@@ -447,7 +447,7 @@ async def start_job_search(
         raise _server_error("START") from None
 
 @app.post("/api/job-finder/select-jobs")
-async def select_jobs(
+def select_jobs(
     req: JobSelectionRequest,
     current_user: models.User = Depends(get_current_user),
     db: Session = Depends(get_db)

@@ -268,3 +268,32 @@ def test_cleanup_runs_when_the_server_starts(monkeypatch):
     monkeypatch.setattr(retention, "run_cleanup", lambda db: ran.set() or {})
     with TestClient(server.app, base_url="https://testserver"):
         assert ran.wait(5)
+
+
+# --- a slow search must not freeze the server -----------------------------------------------------------
+
+def test_the_server_answers_while_a_search_runs(client, fake_agent, monkeypatch):
+    """A search takes about a minute (Gemini plus four job boards). Run on the server's event loop, it
+    froze every other request, Render's 5-second health check failed, and Render restarted the
+    server mid-search (the user saw a 502)."""
+    import threading
+    import time
+
+    import tools.job_tools as job_tools
+
+    def slow_search(kw, loc, tf="qdr:w"):
+        time.sleep(3)
+        return [dict(j) for j in FAKE_JOBS]
+
+    monkeypatch.setattr(job_tools, "public_job_search", slow_search)
+    with client:  # one event loop for both requests, as in production
+        _guest(client)
+        sid = client.post("/api/chat-sessions", json={"title": "x"}, headers=_csrf(client)).json()["session_id"]
+        search = threading.Thread(target=lambda: client.post(
+            "/api/job-finder/start", json={"session_id": sid, "query": "find data analyst jobs"}, headers=_csrf(client)))
+        search.start()
+        time.sleep(1)  # the search is now in its slow part
+        started = time.monotonic()
+        assert client.get("/api/health").status_code == 200
+        assert time.monotonic() - started < 1
+        search.join()
