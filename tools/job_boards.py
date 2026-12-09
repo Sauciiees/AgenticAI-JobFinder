@@ -15,6 +15,7 @@ For boards whose session cookie we don't check, the user confirms the sign-in in
 
 import json
 import os
+import socket
 import threading
 import time
 from datetime import UTC, datetime
@@ -75,6 +76,32 @@ _locks_guard = threading.Lock()
 def profile_lock(user_key: str) -> threading.Lock:
     with _locks_guard:
         return _locks.setdefault(user_key, threading.Lock())
+
+
+def clear_stale_lock(path: str) -> bool:
+    """Removes a lock Chrome left in a profile folder when it didn't close cleanly, e.g. when the
+    container was rebuilt mid-session. Chrome then refuses the profile ("in use by another Chromium
+    process on another computer"). Callers hold profile_lock, so only a lock naming another computer
+    or a process that's gone is removed. Returns True when one was."""
+    lock = os.path.join(path, "SingletonLock")
+    if not os.path.islink(lock):
+        return False
+    host, _, pid = os.readlink(lock).rpartition("-")
+    if host == socket.gethostname() and pid.isdigit():
+        try:
+            os.kill(int(pid), 0)
+            return False      # that Chrome is still running here
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            return False
+    for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+        try:
+            os.unlink(os.path.join(path, name))
+        except FileNotFoundError:
+            pass
+    print(f"Removed a stale browser lock in {path}")
+    return True
 
 
 def profile_dir(user_key: str) -> str:
@@ -227,6 +254,7 @@ def open_sign_in_window(user_key: str, board_key: str, finish: threading.Event |
         raise RuntimeError("A browser window for your account is already open. Finish there first.")
     try:
         with screens.session(user_key, f"Sign in to {board['name']}") as screen, sync_playwright() as p:
+            clear_stale_lock(profile_dir(user_key))
             context = p.chromium.launch_persistent_context(
                 user_data_dir=profile_dir(user_key), **screens.launch_args(BROWSER_ARGS, screen))
             if screen is not None:

@@ -93,3 +93,30 @@ def test_a_left_over_cookie_does_not_count_while_still_on_the_login_page(tmp_pat
         result = job_boards.open_sign_in_window("user_2", "practice", finish=finish)
         assert time.monotonic() - started >= 6.5          # the window waited for the user
         assert result == {"board": "practice", "signed_in": False}
+
+
+def test_a_lock_left_by_an_old_container_does_not_block_the_browser(tmp_path, monkeypatch):
+    """After a rebuild, Chrome's lock from the old container stayed in the saved profile and every
+    sign-in failed with "The profile appears to be in use by another Chromium process"."""
+    import os
+    import socket
+
+    with harness.Server() as server:
+        board = {"name": "Practice Board", "hosts": ("127.0.0.1",), "login_url": server.base + "board_login.html",
+                 "cookie_url": server.base, "auth_cookie": "board_session", "login_paths": ("/board_login",)}
+        monkeypatch.setitem(job_boards.BOARDS, "practice", board)
+        monkeypatch.setattr(job_boards, "PROFILE_ROOT", str(tmp_path))
+        monkeypatch.setattr(job_boards, "BROWSER_ARGS", {**job_boards.BROWSER_ARGS, "headless": True})
+        path = job_boards.profile_dir("user_3")
+
+        os.symlink(f"{socket.gethostname()}-{os.getpid()}", os.path.join(path, "SingletonLock"))
+        assert job_boards.clear_stale_lock(path) is False       # a Chrome that's still running here
+        os.unlink(os.path.join(path, "SingletonLock"))
+
+        os.symlink("5ffc870a6aa6-551", os.path.join(path, "SingletonLock"))   # the old container's
+        os.symlink("12345", os.path.join(path, "SingletonCookie"))
+        finish = threading.Event()
+        threading.Timer(3, finish.set).start()
+        assert job_boards.open_sign_in_window("user_3", "practice", finish=finish) == {
+            "board": "practice", "signed_in": False}             # opened (no crash), user gave up
+        assert not os.path.lexists(os.path.join(path, "SingletonCookie"))

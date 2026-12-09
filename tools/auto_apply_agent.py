@@ -469,8 +469,9 @@ def auto_apply_to_job(
 
     try:
         with sync_playwright() as p:
-            from tools import screens
+            from tools import job_boards, screens
 
+            job_boards.clear_stale_lock(profile_dir)
             browser = p.chromium.launch_persistent_context(
                 user_data_dir=profile_dir,
                 **screens.launch_args(dict(
