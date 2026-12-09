@@ -3,6 +3,13 @@ from typing import Annotated, Any, TypedDict
 from langgraph.graph.message import add_messages
 
 
+def latest(old: Any, new: Any) -> Any:
+  """The newest value wins. For keys the resume endpoint sets: when a run was cut off (the
+  automation server restarted mid-run), its first resume's values are still pending, and a plain
+  key would refuse the second resume's ("Can receive only one value per step")."""
+  return new
+
+
 class State(TypedDict):
   user_id: str
   messages: Annotated[list, add_messages]
@@ -18,7 +25,7 @@ class State(TypedDict):
   time_filter: str  # Time filter (Google-style codes): "qdr:d" (24h), "qdr:w" (1 week), "qdr:m" (1 month)
   selected_jobs: list[dict[str, Any]]  # Jobs the user selected from the card UI
   application_results: list[dict[str, Any]]  # Results from auto-apply agent (per job: success, status, log)
-  real_apply: bool  # set on resume: real browser auto-apply (True) or the dry run (False)
+  real_apply: Annotated[bool, latest]  # set on resume: real browser auto-apply (True) or the dry run (False)
   chat_summary: str  # running summary of chat messages older than the last 10 (general_chat_node)
   summary_upto: int  # how many chat messages the summary covers
-  session_id: str  # set on resume: the chat this run belongs to (saved with the run record)
+  session_id: Annotated[str, latest]  # set on resume: the chat this run belongs to (saved with the run record)
