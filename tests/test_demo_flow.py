@@ -160,6 +160,28 @@ def test_global_daily_cap(client, fake_agent, monkeypatch):
     assert res.status_code == 429 and "everyone" in res.json()["detail"]
 
 
+
+def test_owner_accounts_have_no_daily_quota(client, fake_agent, make_user, monkeypatch):
+    monkeypatch.setattr(config, "USER_DAILY_AGENT_RUNS", 1)
+    monkeypatch.setattr(config, "GLOBAL_DAILY_AGENT_RUNS", 1)
+    owner_name, _, owner = make_user()
+    monkeypatch.setattr(config, "OWNER_USERNAMES", {owner_name.lower()})
+    me = client.get("/api/me", headers=owner).json()
+    assert me["runs_left"] is None and me["runs_per_day"] is None
+
+    sid = client.post("/api/chat-sessions", json={"title": "x"}, headers=owner).json()["session_id"]
+    for _ in range(3):
+        assert client.post("/api/job-finder/start", json={"session_id": sid, "query": "hi"},
+                           headers=owner).status_code == 200
+
+    # The owner's runs don't use up the shared daily cap, and everyone else is still limited.
+    _, _, someone = make_user()
+    sid2 = client.post("/api/chat-sessions", json={"title": "x"}, headers=someone).json()["session_id"]
+    send = lambda: client.post("/api/job-finder/start", json={"session_id": sid2, "query": "hi"},  # noqa: E731
+                               headers=someone)
+    assert send().status_code == 200
+    assert send().status_code == 429
+
 def test_quotas_off_in_local_full_build(client, fake_agent, monkeypatch):
     monkeypatch.setattr(config, "ENABLE_BROWSER_AUTOMATION", True)
     monkeypatch.setattr(config, "USER_DAILY_AGENT_RUNS", 0)

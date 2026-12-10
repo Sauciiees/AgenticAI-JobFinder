@@ -192,13 +192,16 @@ def _structured_profile(u: models.User) -> dict:
     }
 
 
-def _quotas_enforced() -> bool:
-    # The owner's local build (with browser automation) isn't limited; anything public is.
+def _quotas_enforced(user: models.User | None = None) -> bool:
+    # The owner's local build (with browser automation) isn't limited; anything public is, except
+    # for the owner accounts (OWNER_USERNAMES), which don't count against anyone's quota either.
+    if user is not None and _is_owner(user):
+        return False
     return config.IS_PRODUCTION or not config.ENABLE_BROWSER_AUTOMATION
 
 
 def _runs_left(db: Session, user: models.User) -> int | None:
-    if not _quotas_enforced():
+    if not _quotas_enforced(user):
         return None
     mine = limits.remaining(db, f"runs:user:{user.id}", config.USER_DAILY_AGENT_RUNS, limits.DAY)
     everyone = limits.remaining(db, "runs:global", config.GLOBAL_DAILY_AGENT_RUNS, limits.DAY)
@@ -207,7 +210,7 @@ def _runs_left(db: Session, user: models.User) -> int | None:
 
 def _charge_agent_run(db: Session, user: models.User) -> None:
     """Counts one agent run against the user's and the demo's daily quota, or refuses with 429."""
-    if not _quotas_enforced():
+    if not _quotas_enforced(user):
         return
     if limits.remaining(db, "runs:global", config.GLOBAL_DAILY_AGENT_RUNS, limits.DAY) <= 0:
         raise limits.too_many("The demo has reached today's limit for everyone. Please try again tomorrow.", limits.DAY)
@@ -843,7 +846,7 @@ async def logout(request: Request, response: Response, db: Session = Depends(get
 async def me(current_user: models.User = Depends(get_current_user), db: Session = Depends(get_db)):
     """Who is signed in (the page calls this on load to restore the session from the cookie)."""
     return {**_user_payload(current_user), "runs_left": _runs_left(db, current_user),
-            "runs_per_day": config.USER_DAILY_AGENT_RUNS if _quotas_enforced() else None}
+            "runs_per_day": config.USER_DAILY_AGENT_RUNS if _quotas_enforced(current_user) else None}
 
 
 @app.post("/api/guest")
