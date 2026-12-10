@@ -66,12 +66,17 @@ def run_cleanup(db: Session, now: datetime | None = None) -> dict[str, int]:
         delete_user_everything(db, guest)
         counts["guests"] += 1
 
+    # Owner accounts (OWNER_USERNAMES) keep their CV and chats.
+    owner_ids = {u.id for u in db.scalars(select(User).where(User.is_guest.is_(False))).all() if u.is_owner()}
     data_cutoff = now - timedelta(days=config.DATA_RETENTION_DAYS)
     for user in db.scalars(select(User).where(User.cv_key.is_not(None), User.cv_uploaded_at < data_cutoff)).all():
+        if user.id in owner_ids:
+            continue
         delete_cv(db, user)
         counts["cvs"] += 1
 
-    old_chats = db.scalars(select(ChatSession).where(ChatSession.updated_at < data_cutoff)).all()
+    old_chats = [c for c in db.scalars(select(ChatSession).where(ChatSession.updated_at < data_cutoff)).all()
+                 if c.user_id not in owner_ids]
     _delete_threads([c.session_id for c in old_chats])
     for chat in old_chats:
         db.delete(chat)
@@ -81,13 +86,16 @@ def run_cleanup(db: Session, now: datetime | None = None) -> dict[str, int]:
     # Auto-apply screenshots go after 30 days too; the application and its step log stay.
     for app_row in db.scalars(select(Application).where(Application.timestamp < data_cutoff,
                                                         Application.screenshots.is_not(None))).all():
+        if app_row.user_id in owner_ids:
+            continue
         for key in app_row.screenshots or []:
             get_storage().delete(key)
         app_row.screenshots = None
         counts["screenshots"] += 1
     db.commit()
 
-    old_runs = db.execute(delete(AgentRun).where(AgentRun.started_at < data_cutoff))
+    old_runs = db.execute(delete(AgentRun).where(AgentRun.started_at < data_cutoff,
+                                                 AgentRun.user_id.not_in(owner_ids)))
     counts["runs"] = old_runs.rowcount or 0  # type: ignore[attr-defined]
     db.commit()
 

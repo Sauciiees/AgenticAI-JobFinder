@@ -749,7 +749,7 @@ async def signup(user: UserAuthRequest, request: Request, db: Session = Depends(
 
 
 def _is_owner(u: models.User) -> bool:
-    return not u.is_guest and (u.username or "").lower() in config.OWNER_USERNAMES
+    return u.is_owner()
 
 
 def _require_owner(user: models.User) -> None:

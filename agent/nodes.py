@@ -472,6 +472,15 @@ def human_approval_node(state: State):
       )]
   }
 
+def _is_owner(user_id: str) -> bool:
+  from database import SessionLocal
+  from models import User
+
+  with SessionLocal() as db:
+      user = db.get(User, vector_store.to_user_id(user_id))
+      return bool(user and user.is_owner())
+
+
 def _local_cv_path(user_id: str) -> str | None:
   from database import SessionLocal
   from models import User
@@ -631,9 +640,9 @@ def auto_apply_node(state: State):
                          for i, j in enumerate(scored_jobs) if i in dupes]
   scored_jobs = [j for i, j in enumerate(scored_jobs) if i not in dupes]
 
-  # The public build caps how many applications one run submits.
+  # The public build caps how many applications one run submits (not for owner accounts).
   skipped = []
-  if config.IS_PRODUCTION and len(scored_jobs) > config.MAX_APPLY_JOBS_PER_RUN:
+  if config.IS_PRODUCTION and len(scored_jobs) > config.MAX_APPLY_JOBS_PER_RUN and not _is_owner(user_id):
       skipped = scored_jobs[config.MAX_APPLY_JOBS_PER_RUN:]
       scored_jobs = scored_jobs[:config.MAX_APPLY_JOBS_PER_RUN]
 

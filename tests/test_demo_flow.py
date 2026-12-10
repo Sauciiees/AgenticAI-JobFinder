@@ -250,6 +250,24 @@ def test_retention_deletes_old_guests_cvs_and_chats(client, make_user):
         assert db.query(Application).filter_by(user_id=old_guest["user_id"]).count() == 0
 
 
+
+def test_retention_keeps_owner_data(client, make_user, monkeypatch):
+    import retention
+
+    owner_name, _, _ = make_user()
+    monkeypatch.setattr(config, "OWNER_USERNAMES", {owner_name.lower()})
+    with SessionLocal() as db:
+        long_ago = utcnow() - timedelta(days=40)
+        owner = db.query(User).filter_by(username=owner_name).one()
+        owner.cv_key, owner.cv_filename, owner.cv_uploaded_at = f"user_{owner.id}/cv.pdf", "cv.pdf", long_ago
+        db.add(ChatSession(user_id=owner.id, session_id="owner-old-chat", updated_at=long_ago))
+        db.commit()
+        owner_id = owner.id
+        retention.run_cleanup(db)
+    with SessionLocal() as db:
+        assert db.get(User, owner_id).cv_key is not None
+        assert db.query(ChatSession).filter_by(session_id="owner-old-chat").count() == 1
+
 # --- Turnstile and headers -------------------------------------------------------------------
 
 def test_turnstile_required_when_configured(client, monkeypatch):

@@ -7,6 +7,7 @@ from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 
+import config
 from database import Base, utcnow
 
 
@@ -69,6 +70,10 @@ class User(Base):
     )
     documents: Mapped[list["Document"]] = relationship(cascade="all, delete-orphan", passive_deletes=True)
 
+
+    def is_owner(self) -> bool:
+        """An owner account (OWNER_USERNAMES): no daily quotas, no per-run cap, data kept."""
+        return not self.is_guest and (self.username or "").lower() in config.OWNER_USERNAMES
 
 class Application(Base):
     __tablename__ = "applications"

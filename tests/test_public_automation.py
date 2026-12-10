@@ -174,6 +174,20 @@ def test_apply_run_is_capped_on_the_public_site(monkeypatch):
     assert [r["final_status"] for r in out["application_results"]] == ["submitted", "skipped_limit"]
 
 
+
+def test_owner_runs_are_not_capped(monkeypatch):
+    import agent.nodes as nodes
+    import tools.auto_apply_agent as aaa
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", True)
+    monkeypatch.setattr(config, "MAX_APPLY_JOBS_PER_RUN", 1)
+    monkeypatch.setattr(nodes, "_is_owner", lambda user_id: True)
+    monkeypatch.setattr(nodes, "_local_cv_path", lambda user_id: None)
+    monkeypatch.setattr(aaa, "auto_apply_to_jobs", lambda jobs, **kw: [
+        {"job": j, "success": True, "final_status": "submitted"} for j in jobs])
+    out = nodes.auto_apply_node({"scored_jobs": FAKE_JOBS, "structured_profile": {}, "user_id": "user_1"})
+    assert [r["final_status"] for r in out["application_results"]] == ["submitted", "submitted"]
+
 # --- browser view -------------------------------------------------------------------------------------
 
 def _ws(client, origin="https://testserver"):
